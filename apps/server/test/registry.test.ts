@@ -139,6 +139,38 @@ describe("ConnectionRegistry — resolveProfile", () => {
   });
 });
 
+describe("ConnectionRegistry — bound-port awareness", () => {
+  test("unreported binding (null) keeps the generic messages", () => {
+    const reg = new ConnectionRegistry(PORTS, "test");
+    expect(() => reg.resolveProfile()).toThrow(/No browser profile/);
+    expect(() => reg.resolveProfile(9222)).toThrow(/not connected/i);
+  });
+
+  test("zero ports bound blames the rival process, not the extension", () => {
+    const reg = new ConnectionRegistry(PORTS, "test");
+    reg.setBoundPorts([]);
+    expect(() => reg.resolveProfile()).toThrow(/could not bind/);
+    expect(() => reg.resolveProfile(9222)).toThrow(/not bound by this server/);
+  });
+
+  test("a partially bound range distinguishes taken from free ports", () => {
+    const reg = new ConnectionRegistry(PORTS, "test");
+    reg.setBoundPorts([9223]);
+    // 9222 is held by someone else — say so.
+    expect(() => reg.resolveProfile(9222)).toThrow(/not bound by this server/);
+    // 9223 is ours, just no extension yet — the normal nudge.
+    expect(() => reg.resolveProfile(9223)).toThrow(/not connected/i);
+  });
+
+  test("reclaiming ports restores the generic messages", () => {
+    const reg = new ConnectionRegistry(PORTS, "test");
+    reg.setBoundPorts([]);
+    reg.setBoundPorts(PORTS); // the rebind retry won them back
+    expect(() => reg.resolveProfile()).toThrow(/No browser profile/);
+    expect(() => reg.resolveProfile(9222)).toThrow(/not connected/i);
+  });
+});
+
 describe("ConnectionRegistry — tab resolution", () => {
   const tab = (tabId: number, slot: number, active = false) => ({
     tabId,

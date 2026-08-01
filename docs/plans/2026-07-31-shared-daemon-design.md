@@ -38,6 +38,13 @@ profile range; `--control-port` to override):
 ### Control protocol
 
 Reuses `@monkbrowse/messaging` (`Peer`) — same envelope as the extension wire.
+Access control (implemented 2026-08-01): the owner refuses any WebSocket
+upgrade that carries an `Origin` header (web pages can open sockets to
+127.0.0.1 and this port executes tool calls; browsers always send Origin,
+native processes never do), and `call_tool` is rejected until the
+connection's `fwd_hello` has been accepted — an unidentified or
+version-rejected client cannot drive the browser. A shared-secret control
+token is layered on top in the 0.3 single-port design.
 Two message types in `packages/protocol`:
 
 - `fwd_hello` → `{ pid, version }` / ack `{ ok, version, reason? }`. The owner

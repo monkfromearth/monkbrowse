@@ -4,11 +4,9 @@ import { program } from "commander";
 import { appConfig } from "@monkbrowse/config/app.config";
 import { listPorts, mcpConfig } from "@monkbrowse/config/mcp.config";
 
+import { createRole } from "./control/role";
 import { debugLog } from "./log";
 import { createMcpServer } from "./mcp";
-import { TargetQueueManager } from "./queue";
-import { ConnectionRegistry } from "./registry";
-import { startListeners } from "./ws-server";
 import pkg from "../package.json";
 
 // A long-running MCP server must not die on a stray error from a tool call or a
@@ -41,34 +39,50 @@ program
     "Number of consecutive profile ports to bind",
     String(mcpConfig.portCount),
   )
-  .action(async (opts: { basePort: string; ports: string }) => {
-    const basePort = Number(opts.basePort);
-    const portCount = Number(opts.ports);
+  .option(
+    "--control-port <port>",
+    "Owner-election port shared by all monkbrowse processes",
+    String(mcpConfig.controlPort),
+  )
+  .action(async (opts: { basePort: string; ports: string; controlPort: string }) => {
+    const intOption = (name: string, raw: string, min: number, max: number): number => {
+      const n = Number(raw);
+      if (!Number.isInteger(n) || n < min || n > max) {
+        // program.error prints to stderr and exits — stdout stays MCP-clean.
+        program.error(
+          `Invalid ${name} "${raw}": expected an integer from ${min} to ${max}.`,
+        );
+      }
+      return n;
+    };
+    const basePort = intOption("--base-port", opts.basePort, 1, 65535);
+    const portCount = intOption("--ports", opts.ports, 1, 100);
+    const controlPort = intOption("--control-port", opts.controlPort, 1, 65535);
     const ports = listPorts({ basePort, portCount });
 
-    const registry = new ConnectionRegistry(ports, pkg.version);
-    const queue = new TargetQueueManager();
-    const servers = await startListeners(registry, ports, mcpConfig.host);
+    // Owner election: first process to bind the control port runs the real
+    // server; every other process forwards its session's tool calls to it.
+    const role = await createRole({
+      ports,
+      version: pkg.version,
+      controlPort,
+    });
 
     const server = createMcpServer({
       name: appConfig.name,
       version: pkg.version,
-      registry,
-      queue,
+      callTool: (name, args) => role.callTool(name, args),
     });
 
     setupExitWatchdog(async () => {
-      registry.closeAll();
-      for (const wss of servers) {
-        wss.close();
-      }
+      await role.close();
       await server.close();
     });
 
     const transport = new StdioServerTransport();
     await server.connect(transport);
     debugLog(
-      `[monkbrowse] ready — ${ports.length} profile ports from :${basePort}`,
+      `[monkbrowse] ready as ${role.mode().toUpperCase()} — ${ports.length} profile ports from :${basePort}`,
     );
   });
 

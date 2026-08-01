@@ -15,6 +15,13 @@ export const mcpConfig = {
   /** Bound host for every WebSocket listener. Localhost only. */
   host: "127.0.0.1",
 
+  /**
+   * Owner-election port (below the profile range). The first monkbrowse
+   * process to bind it becomes the owner; later processes connect to it and
+   * forward their sessions' tool calls to the owner.
+   */
+  controlPort: 9219,
+
   /** Server -> extension liveness ping interval (ms). */
   pingIntervalMs: 10_000,
   /** Missed pongs before the server considers a socket dead. */

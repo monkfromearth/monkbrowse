@@ -7,18 +7,20 @@ import {
 import { ALL_TOOLS } from "@monkbrowse/protocol";
 import { toolInputSchema } from "@monkbrowse/protocol/json-schema";
 
-import type { TargetQueueManager } from "./queue";
-import type { ConnectionRegistry } from "./registry";
-import { type ToolContext, toolHandlers } from "./tools";
+import type { ToolResult } from "./tools";
 
+/**
+ * The stdio-facing MCP server. Tool execution is delegated to `callTool` —
+ * the role decides whether that runs locally (owner) or is forwarded to the
+ * owning process (forwarder). `callTool` must never throw; it returns
+ * `{ isError: true }` results instead.
+ */
 export function createMcpServer(options: {
   name: string;
   version: string;
-  registry: ConnectionRegistry;
-  queue: TargetQueueManager;
+  callTool: (name: string, args: Record<string, unknown>) => Promise<ToolResult>;
 }): Server {
-  const { name, version, registry, queue } = options;
-  const ctx: ToolContext = { registry, queue };
+  const { name, version, callTool } = options;
 
   const server = new Server(
     { name, version },
@@ -33,29 +35,9 @@ export function createMcpServer(options: {
     })),
   }));
 
-  server.setRequestHandler(CallToolRequestSchema, async (request) => {
-    const tool = ALL_TOOLS.find((t) => t.name === request.params.name);
-    const handler = toolHandlers[request.params.name];
-    if (!tool || !handler) {
-      return {
-        content: [
-          { type: "text", text: `Tool "${request.params.name}" not found` },
-        ],
-        isError: true,
-      };
-    }
-    try {
-      const args = tool.arguments.parse(request.params.arguments ?? {});
-      return await handler(ctx, args);
-    } catch (error) {
-      return {
-        content: [
-          { type: "text", text: error instanceof Error ? error.message : String(error) },
-        ],
-        isError: true,
-      };
-    }
-  });
+  server.setRequestHandler(CallToolRequestSchema, async (request) =>
+    callTool(request.params.name, request.params.arguments ?? {}),
+  );
 
   return server;
 }

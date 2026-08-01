@@ -54,16 +54,17 @@ export class ConnectionRegistry {
   private readonly byProfileId = new Map<string, number>();
   private lastUsedPort: number | null = null;
   /**
-   * Ports this instance actually bound. `null` until the listener layer
-   * reports (treated as "assume bound"); an empty set means a rival server
-   * holds every port and this instance is running half-alive.
+   * Ports this instance actually bound. Starts as all configured ports
+   * (assume bound) until the listener layer reports; an empty set means a
+   * rival server holds every port and this instance is running half-alive.
    */
-  private boundPorts: Set<number> | null = null;
+  private boundPorts: Set<number>;
 
   constructor(
     ports: number[],
     private readonly serverVersion: string,
   ) {
+    this.boundPorts = new Set(ports);
     for (const port of ports) {
       this.byPort.set(port, freshConnection(port));
     }
@@ -295,14 +296,14 @@ export class ConnectionRegistry {
   }
 
   private noConnectionMessage(conn: ProfileConnection): string {
-    if (this.boundPorts && !this.boundPorts.has(conn.port)) {
+    if (!this.boundPorts.has(conn.port)) {
       return `Port ${conn.port} is not bound by this server instance — another process is holding it (usually another monkbrowse server, or a port forward into a VM). Extensions on that port are talking to the other process. Stop it; this instance retries the port every few seconds and will take over.`;
     }
     return `Profile "${conn.label}" (port ${conn.port}) is not connected. Open the Monkbrowse extension in that Chrome profile and click Connect.`;
   }
 
   private noProfilesMessage(): string {
-    if (this.boundPorts && this.boundPorts.size === 0) {
+    if (this.boundPorts.size === 0) {
       const ports = [...this.byPort.keys()];
       return `This monkbrowse server could not bind any of its WebSocket ports (${ports[0]}-${ports[ports.length - 1]}) — another process is holding them (usually another monkbrowse server, or a port forward into a VM), so extensions are connected to that one instead. Stop the other process (this instance retries the ports every few seconds and will take over), or use the instance that owns the ports.`;
     }

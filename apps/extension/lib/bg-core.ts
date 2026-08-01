@@ -57,6 +57,11 @@ export function createBgCore(deps: BgCoreDeps): BgCore {
     deps.sendToOffscreen({ to: TO.offscreen, kind: KIND.tabsPush, tabs });
   }
 
+  /** The popup's tab-list payload: current tabs + whether Share All is on. */
+  async function tabsResponse() {
+    return { tabs: await enumeratePopupTabs(), shareAll: await isShareAll() };
+  }
+
   async function buildHello(): Promise<{ hello: Hello; assignedPort: number }> {
     const { profileId, port, label } = await getIdentity();
     const tabs = await enumerateSharedTabs();
@@ -104,7 +109,7 @@ export function createBgCore(deps: BgCoreDeps): BgCore {
           lastError,
         };
       case KIND.listTabs:
-        return { tabs: await enumeratePopupTabs(), shareAll: await isShareAll() };
+        return tabsResponse();
       case KIND.getActivity: {
         const now = Date.now();
         const active: number[] = [];
@@ -122,7 +127,7 @@ export function createBgCore(deps: BgCoreDeps): BgCore {
         }
         await setShared(Number(msg.tabId), Boolean(msg.shared));
         await pushSharedTabs();
-        return { tabs: await enumeratePopupTabs(), shareAll: await isShareAll() };
+        return tabsResponse();
       }
       case KIND.shareAll: {
         // "Share all" is a persistent mode: new tabs are auto-shared until the
@@ -137,7 +142,7 @@ export function createBgCore(deps: BgCoreDeps): BgCore {
           await setManyShared(ids, false);
         }
         await pushSharedTabs();
-        return { tabs: await enumeratePopupTabs(), shareAll: on };
+        return tabsResponse();
       }
       case KIND.activateTab: {
         // Jump Chrome to a tab (focus its window + select it).

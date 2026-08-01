@@ -51,6 +51,36 @@ Branch: `2026-08-01-shared-daemon-share-all` · unreleased (targets 0.2.2/0.3.0 
 - `startListeners` returns a `Listeners` handle (`servers` + idempotent
   `close()`) instead of a raw array.
 
+## Code-quality pass (thermo-nuclear review)
+
+- **Forwarded-call timeout fixed.** The proxy budget was borrowed from the
+  wire-message timeout table via a cast (tool names only coincidentally match
+  wire names) and under-cut action tools, which run a wire call *plus* an
+  aria snapshot — e.g. `browser_navigate` could take ~90s owner-side against
+  a 65s proxy budget, yielding a false "outcome unknown" error. Replaced
+  with one flat generous budget (120s): the owner enforces the real
+  per-message timeouts, so the proxy timeout only needs to catch a hung or
+  dead owner.
+- `tryStartOwner` flattened: the bind race (`bindControlPort`), the
+  per-client control handler (`serveControlClient`), and owner startup are
+  now separate flat functions instead of a Promise constructor wrapping an
+  async IIFE five levels deep.
+- `ConnectionRegistry.boundPorts` starts as all configured ports instead of
+  a nullable "assume bound" tri-state; both error-message guards lost their
+  null branch.
+- Server `ToolResult` is now an alias of the protocol's `CallToolResult`
+  (the control-wire schema), so a tool returning content the forwarding
+  path can't carry fails typecheck instead of failing a runtime parse.
+- Popup "Share all"/"Clear" state is computed by a single `inClearState()`
+  used by both the label and the click action (was two slightly different
+  expressions).
+- `bg-core` tab-list responses share one `tabsResponse()` helper; the
+  offscreen rejection path names its magic number
+  (`ATTEMPT_AT_BACKOFF_CAP`).
+- Popup: clicking a tab row whose tab just closed no longer closes the
+  popup on a jump that never happened — it refreshes the list instead
+  (CodeRabbit, 1 finding on the re-review).
+
 ## Docs
 
 - `docs/plans/2026-07-31-shared-daemon-design.md` — the daemon design, as

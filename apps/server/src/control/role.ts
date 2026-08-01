@@ -9,7 +9,6 @@ import {
   FWD,
   FwdHelloAckSchema,
   FwdHelloSchema,
-  messageTimeouts,
 } from "@monkbrowse/protocol";
 import { backoffDelay } from "@monkbrowse/utils";
 
@@ -18,7 +17,7 @@ import { TargetQueueManager } from "../queue";
 import { ConnectionRegistry } from "../registry";
 import { type ToolContext, type ToolResult, toolHandlers } from "../tools";
 import { wsToPeerSocket } from "../ws-adapter";
-import { startListeners } from "../ws-server";
+import { type Listeners, startListeners } from "../ws-server";
 
 /**
  * Owner election. Every monkbrowse process races to bind the control port:
@@ -28,8 +27,14 @@ import { startListeners } from "../ws-server";
  * When the owner exits, forwarders re-race with jitter; the winner promotes.
  */
 
-/** Margin added to a forwarded call's timeout over the tool's own budget. */
-const PROXY_TIMEOUT_MARGIN_MS = 5_000;
+/**
+ * Budget for one forwarded call. The owner enforces the real per-message
+ * timeouts and always returns a result, so this only needs to catch a hung or
+ * dead owner. Flat and generous on purpose: an action tool is a wire call plus
+ * an aria snapshot, and per-tab serialization can queue it behind another
+ * session's slow call — a per-tool figure would under-cut those cases.
+ */
+const PROXY_CALL_TIMEOUT_MS = 120_000;
 const FWD_HELLO_TIMEOUT_MS = 5_000;
 
 export interface RoleOptions {
@@ -76,23 +81,19 @@ interface OwnerRuntime {
   close(): Promise<void>;
 }
 
-/** Try to become the owner. Resolves null if the control port is taken. */
-function tryStartOwner(
-  opts: Required<
-    Pick<RoleOptions, "ports" | "version" | "host" | "controlPort">
-  >,
-): Promise<OwnerRuntime | null> {
+/** Race to bind the control port. Resolves the listening server, or null if it's taken. */
+function bindControlPort(
+  controlPort: number,
+  host: string,
+): Promise<WebSocketServer | null> {
   return new Promise((resolve) => {
-    const wss = new WebSocketServer({
-      port: opts.controlPort,
-      host: opts.host,
-    });
+    const wss = new WebSocketServer({ port: controlPort, host });
     let electing = true;
     wss.on("error", (err: NodeJS.ErrnoException) => {
       if (electing) {
         electing = false;
         debugLog(
-          `[control] port ${opts.controlPort} taken (${err.code ?? err.message}) — running as forwarder`,
+          `[control] port ${controlPort} taken (${err.code ?? err.message}) — running as forwarder`,
         );
         resolve(null);
         return;
@@ -102,92 +103,109 @@ function tryStartOwner(
     });
     wss.once("listening", () => {
       electing = false;
-      void (async () => {
-        // Hoisted so the catch can tear down whatever was already created.
-        let registry: ConnectionRegistry | null = null;
-        let listeners: { close(): void } | null = null;
-        try {
-          registry = new ConnectionRegistry(opts.ports, opts.version);
-          const queue = new TargetQueueManager();
-          const ctx: ToolContext = { registry, queue };
-          listeners = await startListeners(registry, opts.ports, opts.host);
-          const boundRegistry = registry;
-          const boundListeners = listeners;
-
-          wss.on("connection", (ws: WebSocket, req: { headers: Record<string, unknown> }) => {
-            // A browser context always sends an Origin header; native
-            // monkbrowse processes never do. Web pages can open WebSockets to
-            // 127.0.0.1, and this port executes tool calls — so any Origin at
-            // all (https, null, chrome-extension, anything) is refused.
-            if (req.headers.origin != null) {
-              debugLog(
-                `[control] refused browser-origin connection (${String(req.headers.origin)})`,
-              );
-              ws.close();
-              return;
-            }
-            // call_tool is gated behind an accepted hello: an unidentified or
-            // version-rejected client must not be able to drive the browser.
-            let authed = false;
-            const peer = new Peer(wsToPeerSocket(ws), {
-              onRequest: async (type, payload) => {
-                if (type === FWD.hello) {
-                  const hello = FwdHelloSchema.parse(payload);
-                  if (hello.version !== opts.version) {
-                    return {
-                      ok: false,
-                      version: opts.version,
-                      reason:
-                        `Version mismatch: the session that owns the browser connection runs monkbrowse ${opts.version}, this session runs ${hello.version}. ` +
-                        `Update both (e.g. clear the npx/bunx cache) so every session runs the same version.`,
-                    };
-                  }
-                  authed = true;
-                  debugLog(`[control] forwarder pid ${hello.pid} connected`);
-                  return { ok: true, version: opts.version };
-                }
-                if (type === FWD.callTool) {
-                  if (!authed) {
-                    throw new Error("Not authorized: complete fwd_hello first");
-                  }
-                  const { name, args } = CallToolSchema.parse(payload);
-                  return await runLocalTool(ctx, name, args);
-                }
-                throw new Error(`Unknown control request "${type}"`);
-              },
-            });
-            void peer; // requests drive everything; no owner->forwarder pushes
-            ws.on("error", () => {});
-          });
-
-          debugLog(`[control] OWNER on ${opts.host}:${opts.controlPort}`);
-          resolve({
-            ctx,
-            close: async () => {
-              for (const client of wss.clients) client.close();
-              // Note: no await on the close callback — it never fires under Bun's
-              // http server when the test runner drives teardown; ws frees the
-              // listening socket synchronously either way.
-              wss.close();
-              boundRegistry.closeAll();
-              boundListeners.close();
-            },
-          });
-        } catch (err) {
-          // Owner startup failed after winning the bind. Release everything
-          // that did come up so someone (maybe us, next round) can win it
-          // cleanly — resolving null drops us into the forwarder/retry path.
-          debugLog(
-            `[control] owner startup failed: ${err instanceof Error ? err.message : String(err)}`,
-          );
-          listeners?.close();
-          registry?.closeAll();
-          wss.close();
-          resolve(null);
-        }
-      })();
+      resolve(wss);
     });
   });
+}
+
+/** Serve one control-port client: gate on origin + hello, then run its tool calls. */
+function serveControlClient(
+  ws: WebSocket,
+  req: { headers: Record<string, unknown> },
+  ctx: ToolContext,
+  version: string,
+): void {
+  // A browser context always sends an Origin header; native monkbrowse
+  // processes never do. Web pages can open WebSockets to 127.0.0.1, and this
+  // port executes tool calls — so any Origin at all (https, null,
+  // chrome-extension, anything) is refused.
+  if (req.headers.origin != null) {
+    debugLog(
+      `[control] refused browser-origin connection (${String(req.headers.origin)})`,
+    );
+    ws.close();
+    return;
+  }
+  // call_tool is gated behind an accepted hello: an unidentified or
+  // version-rejected client must not be able to drive the browser. Requests
+  // drive everything — there are no owner->forwarder pushes, so nobody needs
+  // to hold the Peer.
+  let authed = false;
+  new Peer(wsToPeerSocket(ws), {
+    onRequest: async (type, payload) => {
+      if (type === FWD.hello) {
+        const hello = FwdHelloSchema.parse(payload);
+        if (hello.version !== version) {
+          return {
+            ok: false,
+            version,
+            reason:
+              `Version mismatch: the session that owns the browser connection runs monkbrowse ${version}, this session runs ${hello.version}. ` +
+              `Update both (e.g. clear the npx/bunx cache) so every session runs the same version.`,
+          };
+        }
+        authed = true;
+        debugLog(`[control] forwarder pid ${hello.pid} connected`);
+        return { ok: true, version };
+      }
+      if (type === FWD.callTool) {
+        if (!authed) {
+          throw new Error("Not authorized: complete fwd_hello first");
+        }
+        const { name, args } = CallToolSchema.parse(payload);
+        return await runLocalTool(ctx, name, args);
+      }
+      throw new Error(`Unknown control request "${type}"`);
+    },
+  });
+  ws.on("error", () => {});
+}
+
+/** Try to become the owner. Resolves null if the control port is taken. */
+async function tryStartOwner(
+  opts: Required<
+    Pick<RoleOptions, "ports" | "version" | "host" | "controlPort">
+  >,
+): Promise<OwnerRuntime | null> {
+  const wss = await bindControlPort(opts.controlPort, opts.host);
+  if (!wss) return null;
+
+  const registry = new ConnectionRegistry(opts.ports, opts.version);
+  const queue = new TargetQueueManager();
+  const ctx: ToolContext = { registry, queue };
+  let listeners: Listeners;
+  try {
+    listeners = await startListeners(registry, opts.ports, opts.host);
+  } catch (err) {
+    // Owner startup failed after winning the bind. Release the control port
+    // so someone (maybe us, next round) can win it cleanly — returning null
+    // drops us into the forwarder/retry path.
+    debugLog(
+      `[control] owner startup failed: ${err instanceof Error ? err.message : String(err)}`,
+    );
+    registry.closeAll();
+    wss.close();
+    return null;
+  }
+
+  wss.on(
+    "connection",
+    (ws: WebSocket, req: { headers: Record<string, unknown> }) =>
+      serveControlClient(ws, req, ctx, opts.version),
+  );
+  debugLog(`[control] OWNER on ${opts.host}:${opts.controlPort}`);
+  return {
+    ctx,
+    close: async () => {
+      for (const client of wss.clients) client.close();
+      // Note: no await on the close callback — it never fires under Bun's
+      // http server when the test runner drives teardown; ws frees the
+      // listening socket synchronously either way.
+      wss.close();
+      registry.closeAll();
+      listeners.close();
+    },
+  };
 }
 
 interface ForwarderRuntime {
@@ -221,34 +239,31 @@ function tryStartForwarder(
     });
     ws.on("error", () => {}); // 'close' follows and settles the promise
 
-    ws.on("open", () => {
-      void (async () => {
-        try {
-          const ack = FwdHelloAckSchema.parse(
-            await peer.request(
-              FWD.hello,
-              { pid: process.pid, version: opts.version },
-              { timeoutMs: FWD_HELLO_TIMEOUT_MS },
-            ),
-          );
-          established = true;
-          if (!ack.ok) {
-            debugLog(`[control] owner rejected us: ${ack.reason}`);
-          } else {
-            debugLog(`[control] FORWARDER -> owner at :${opts.controlPort}`);
-          }
-          resolve({
-            peer,
-            helloError: ack.ok
-              ? null
-              : (ack.reason ?? "Rejected by the owner."),
-            close: () => peer.close(),
-          });
-        } catch {
-          peer.close(); // onClose resolves null
+    const handshake = async (): Promise<void> => {
+      try {
+        const ack = FwdHelloAckSchema.parse(
+          await peer.request(
+            FWD.hello,
+            { pid: process.pid, version: opts.version },
+            { timeoutMs: FWD_HELLO_TIMEOUT_MS },
+          ),
+        );
+        established = true;
+        if (!ack.ok) {
+          debugLog(`[control] owner rejected us: ${ack.reason}`);
+        } else {
+          debugLog(`[control] FORWARDER -> owner at :${opts.controlPort}`);
         }
-      })();
-    });
+        resolve({
+          peer,
+          helloError: ack.ok ? null : (ack.reason ?? "Rejected by the owner."),
+          close: () => peer.close(),
+        });
+      } catch {
+        peer.close(); // onClose resolves null
+      }
+    };
+    ws.on("open", () => void handshake());
   });
 }
 
@@ -328,14 +343,11 @@ export async function createRole(options: RoleOptions): Promise<Role> {
       if (fwd.helloError) {
         return errResult(fwd.helloError);
       }
-      const timeoutMs =
-        ((messageTimeouts as Record<string, number>)[name] ??
-          mcpConfig.defaultTimeoutMs) + PROXY_TIMEOUT_MARGIN_MS;
       try {
         const res = await fwd.peer.request(
           FWD.callTool,
           { name, args },
-          { timeoutMs },
+          { timeoutMs: PROXY_CALL_TIMEOUT_MS },
         );
         return CallToolResultSchema.parse(res);
       } catch (err) {

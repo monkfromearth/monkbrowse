@@ -68,6 +68,10 @@ function browserSocket(socket: WebSocket): PeerSocket {
   };
 }
 
+// With scheduleReconnect's 1s base, backoffDelay is at its 30s cap from
+// attempt 8 on (1s · 2^8 > 30s) — the "slow retries" a rejection jumps to.
+const ATTEMPT_AT_BACKOFF_CAP = 8;
+
 function scheduleReconnect(gen: number): void {
   const delay = backoffDelay(attempt++, 1_000, 30_000);
   setTimeout(() => {
@@ -138,7 +142,7 @@ async function connect(): Promise<void> {
           // the conflict may clear (e.g. the rival extension is removed).
           console.error("[offscreen] hello rejected:", ack.reason);
           lastError = ack.reason ?? "Connection rejected by the server.";
-          attempt = Math.max(attempt, 8); // jump straight to the slow retries
+          attempt = Math.max(attempt, ATTEMPT_AT_BACKOFF_CAP); // jump straight to the slow retries
           reportStatus(false);
           socket.close(); // onClose schedules the retry
         }

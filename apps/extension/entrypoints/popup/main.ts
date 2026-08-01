@@ -204,8 +204,11 @@ function tabRow(t: PopupTab): HTMLDivElement {
     '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M6 3h7v7M13 3L4 12" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
   go.addEventListener("click", async (e) => {
     e.stopPropagation();
-    await bg(KIND.activateTab, { tabId: t.tabId });
-    window.close();
+    const res = await bg(KIND.activateTab, { tabId: t.tabId });
+    // Tab gone between render and click: keep the popup open and drop the
+    // stale row instead of closing on a jump that never happened.
+    if (res) window.close();
+    else void loadTabs();
   });
   const sw = document.createElement("span");
   sw.className = "sw";
@@ -241,6 +244,15 @@ function groupHeader(text: string): HTMLDivElement {
   return h;
 }
 
+/**
+ * True when the header button should read (and act as) "Clear": Share All mode
+ * is on, or every tab is already shared manually. The label in render() and
+ * the click action MUST agree — both go through here.
+ */
+function inClearState(): boolean {
+  return shareAllMode || (allTabs.length > 0 && allTabs.every((t) => t.shared));
+}
+
 function render(): void {
   const term = search.value.trim().toLowerCase();
   const shared = allTabs.filter((t) => t.shared).length;
@@ -254,8 +266,7 @@ function render(): void {
   hint.hidden = !(allTabs.length > 0 && shared === 0 && !term);
   // First-share teaching moment: once they share a tab, show how to address it.
   tip.hidden = !(shared > 0 && !tipSeen && !term);
-  const showClear =
-    shareAllMode || (allTabs.length > 0 && shared === allTabs.length);
+  const showClear = inClearState();
   shareAllBtn.textContent = showClear ? "Clear" : "Share all";
   shareAllBtn.title = showClear
     ? "Stop sharing every tab"
@@ -469,10 +480,7 @@ list.addEventListener("keydown", (e) => {
 
 shareAllBtn.addEventListener("click", async () => {
   // "Share all" enters the persistent mode; "Clear" exits it and unshares all.
-  const showClear =
-    shareAllMode ||
-    (allTabs.length > 0 && allTabs.every((t) => t.shared));
-  const res = (await bg(KIND.shareAll, { shared: !showClear })) as
+  const res = (await bg(KIND.shareAll, { shared: !inClearState() })) as
     | TabsResponse
     | undefined;
   if (res) setTabs(res);

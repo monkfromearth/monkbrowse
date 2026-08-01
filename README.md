@@ -42,13 +42,14 @@
 
 **monkbrowse** is an **MCP server plus a Chrome extension**. The AI talks to the server over stdio; the server drives your real browser through the extension over a local WebSocket. Because it is *your* Chrome, your sessions, cookies, and 2FA are already there, and it works on sites that block headless automation.
 
-What makes it different: **a single server drives many tabs across many Chrome profiles at the same time.** Each profile connects on its own port; each shared tab gets a simple number (1, 2, 3…) shown in the popup. Tools target `{ profile, tab }`, so you can literally tell your AI "on tab 2, do X."
+What makes it different: **a single server drives many tabs across many Chrome profiles at the same time.** Every profile's extension connects to the same local port; each profile gets a name (a slug like `work`), and each shared tab gets a simple number (1, 2, 3…) shown in the popup. Tools target `{ profile, tab }`, so you can literally tell your AI "on tab 2, do X."
 
 ```
                       ┌──── monkbrowse server (one process) ────┐
- AI app ──stdio/MCP──▶│  registry: Map<port, profile>           │
-                      │  ws :9222 ─▶ extension · profile "Work"  ├─▶ tabs
-                      │  ws :9223 ─▶ extension · profile "Home"  ├─▶ tabs
+ AI app ──stdio/MCP──▶│  registry: Map<profileId, profile>      │
+                      │            ┌▶ extension · profile "Work" ├─▶ tabs
+                      │  ws :9222 ─┤                             │
+                      │            └▶ extension · profile "Home" ├─▶ tabs
                       └─────────────────────────────────────────┘
 ```
 
@@ -129,7 +130,7 @@ Prefer `bunx monkbrowse` or `pnpm dlx monkbrowse`? Both work. See the [Install d
 
 monkbrowse drives your real Chrome, so it needs a small extension. Install it from the **[Chrome Web Store](https://monkfromearth.github.io/monkbrowse/guide/install#_2-install-the-chrome-extension)** (one click, auto-updates).
 
-Open the popup, toggle a tab **on** (it gets a number like `#1`), and tell the AI *"on tab 1, do X."* The AI only ever sees tabs you shared. For multiple Chrome profiles, give each its own port in the popup ([why](https://monkfromearth.github.io/monkbrowse/guide/connection)).
+Open the popup, toggle a tab **on** (it gets a number like `#1`), and tell the AI *"on tab 1, do X."* The AI only ever sees tabs you shared. For multiple Chrome profiles, just install the extension in each — every profile connects to the same local server automatically ([how](https://monkfromearth.github.io/monkbrowse/guide/connection)).
 
 > The one-click configs above work today (`monkbrowse` is on npm). Prefer to hack on it? [Build from source](#build-from-source).
 
@@ -144,7 +145,7 @@ After the build and both halves are installed:
    bun run doctor --probe
    ```
 
-   You should see the connected profile, its port, and its tab count. Stop it with Ctrl-C before your AI app starts its own server (one server per port).
+   You should see the connected profile, its slug, and its tab count. Stop it with Ctrl-C before your AI app starts its own server.
 3. **Ask your AI.** With your MCP client running:
 
    > "On tab 1, take a snapshot."
@@ -153,8 +154,8 @@ After the build and both halves are installed:
 
 ## How it works
 
-- The server exposes browser **tools** to the AI and binds **one WebSocket listener per profile port** (default range `9222`–`9241`).
-- Each Chrome profile runs the extension, set (in the popup) to connect to **one** port with a friendly **label**. A port identifies a profile.
+- The server exposes browser **tools** to the AI and binds **one local WebSocket port** (`9222`) that every profile's extension connects to.
+- Each Chrome profile runs the extension, which connects on its own — zero configuration. A profile is identified by a stable **profileId** and addressed by a **slug** derived from its label (`work`, `personal`); an optional friendly **name** can be set in the popup.
 - A **connection registry** holds every profile at once, so a second profile never evicts the first (the flaw in single-socket designs).
 - Inside the extension, an **offscreen document owns the socket** so it survives service-worker suspension; the service worker executes Chrome APIs; a content script builds the accessibility snapshot and runs DOM actions.
 - Most actions return a fresh **accessibility snapshot** of the tab, so the AI "sees" the result without needing a screenshot.
@@ -195,11 +196,11 @@ Highlights: the snapshot is **shadow-DOM and same-origin-iframe aware**; reads t
 ## Repo layout
 
 ```
-apps/server        MCP server (stdio ↔ AI, one WebSocket per profile port)
+apps/server        MCP server (stdio ↔ AI, one WebSocket port for every profile)
 apps/extension     MV3 Chrome extension (WXT), one instance per Chrome profile
 packages/protocol  zod: AI tool schemas + server↔extension wire messages
 packages/messaging transport-agnostic request/response peer
-packages/config    port range, names
+packages/config    ports, names
 packages/utils     shared helpers
 assets/            brand: logo, wordmark, lockup, icon
 ```

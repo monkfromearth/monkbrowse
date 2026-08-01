@@ -24,10 +24,10 @@ function def<A extends z.ZodTypeAny>(
 /** Optional target: which profile + tab a tool acts on. */
 const target = {
   profile: z
-    .union([z.number(), z.string()])
+    .string()
     .optional()
     .describe(
-      "Target profile: a port number (e.g. 9222) or its label. Omit to use the focused profile.",
+      'Target profile: its name as shown by browser_list_tabs (e.g. "work-laptop"), a unique prefix of it, or a profileId. Omit to use the focused profile.',
     ),
   tab: z
     .number()

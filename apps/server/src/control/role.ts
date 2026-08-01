@@ -1,3 +1,8 @@
+import { randomBytes } from "node:crypto";
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
+
 import { WebSocket, WebSocketServer } from "ws";
 
 import { mcpConfig } from "@monkbrowse/config/mcp.config";
@@ -21,9 +26,10 @@ import { type Listeners, startListeners } from "../ws-server";
 
 /**
  * Owner election. Every monkbrowse process races to bind the control port:
- * the winner (OWNER) runs the real server — extension ports, registry, queues,
- * plus a control listener that serves other sessions. Losers (FORWARDERS)
- * proxy their session's tool calls to the owner over the control socket.
+ * the winner (OWNER) runs the real server — the extension port, registry,
+ * queues, plus a control listener that serves other sessions. Losers
+ * (FORWARDERS) proxy their session's tool calls to the owner over the control
+ * socket, authenticating with a token only same-user processes can read.
  * When the owner exits, forwarders re-race with jitter; the winner promotes.
  */
 
@@ -38,10 +44,14 @@ const PROXY_CALL_TIMEOUT_MS = 120_000;
 const FWD_HELLO_TIMEOUT_MS = 5_000;
 
 export interface RoleOptions {
-  ports: number[];
   version: string;
   host?: string;
   controlPort?: number;
+  extensionPort?: number;
+  /** Exact `chrome-extension://<id>` Origins admitted on the extension port. */
+  allowedOrigins: ReadonlySet<string>;
+  /** Where the control token lives (test hook). */
+  tokenPath?: string;
   /** Max jitter before re-racing after the owner dies (test hook). */
   reassumeJitterMs?: number;
 }
@@ -76,10 +86,48 @@ async function runLocalTool(
   }
 }
 
+// --- control token: proves a client is a same-user native process ---
+// Web pages can open WebSockets to 127.0.0.1 but cannot read files; the
+// forwarder echoes the file's contents in fwd_hello.
+
+function defaultTokenPath(): string {
+  return join(homedir(), ".monkbrowse", "control-token");
+}
+
+/** Mint a fresh token and persist it for forwarders to read. */
+function writeControlToken(path: string): string {
+  const token = randomBytes(32).toString("hex");
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  writeFileSync(path, token, { mode: 0o600 });
+  // The mode option only applies on create; re-tighten an existing file.
+  try {
+    chmodSync(path, 0o600);
+  } catch {
+    // best-effort (e.g. Windows)
+  }
+  return token;
+}
+
+function readControlToken(path: string): string | null {
+  try {
+    return readFileSync(path, "utf8").trim();
+  } catch {
+    return null;
+  }
+}
+
 interface OwnerRuntime {
   ctx: ToolContext;
   close(): Promise<void>;
 }
+
+type ResolvedOptions = Required<
+  Pick<
+    RoleOptions,
+    "version" | "host" | "controlPort" | "extensionPort" | "tokenPath"
+  >
+> &
+  Pick<RoleOptions, "allowedOrigins">;
 
 /** Race to bind the control port. Resolves the listening server, or null if it's taken. */
 function bindControlPort(
@@ -108,12 +156,13 @@ function bindControlPort(
   });
 }
 
-/** Serve one control-port client: gate on origin + hello, then run its tool calls. */
+/** Serve one control-port client: gate on origin + token + hello, then run its tool calls. */
 function serveControlClient(
   ws: WebSocket,
   req: { headers: Record<string, unknown> },
   ctx: ToolContext,
   version: string,
+  token: string,
 ): void {
   // A browser context always sends an Origin header; native monkbrowse
   // processes never do. Web pages can open WebSockets to 127.0.0.1, and this
@@ -126,8 +175,8 @@ function serveControlClient(
     ws.close();
     return;
   }
-  // call_tool is gated behind an accepted hello: an unidentified or
-  // version-rejected client must not be able to drive the browser. Requests
+  // call_tool is gated behind an accepted hello: an unidentified, wrong-token
+  // or version-rejected client must not be able to drive the browser. Requests
   // drive everything — there are no owner->forwarder pushes, so nobody needs
   // to hold the Peer.
   let authed = false;
@@ -135,6 +184,16 @@ function serveControlClient(
     onRequest: async (type, payload) => {
       if (type === FWD.hello) {
         const hello = FwdHelloSchema.parse(payload);
+        if (hello.token !== token) {
+          debugLog("[control] refused client with a wrong control token");
+          return {
+            ok: false,
+            version,
+            reason:
+              "Control token mismatch: this session could not present the owner's token (~/.monkbrowse/control-token). " +
+              "If both sessions run as the same user this heals on the next reconnect; otherwise run them as one user.",
+          };
+        }
         if (hello.version !== version) {
           return {
             ok: false,
@@ -162,20 +221,23 @@ function serveControlClient(
 }
 
 /** Try to become the owner. Resolves null if the control port is taken. */
-async function tryStartOwner(
-  opts: Required<
-    Pick<RoleOptions, "ports" | "version" | "host" | "controlPort">
-  >,
-): Promise<OwnerRuntime | null> {
+async function tryStartOwner(opts: ResolvedOptions): Promise<OwnerRuntime | null> {
   const wss = await bindControlPort(opts.controlPort, opts.host);
   if (!wss) return null;
 
-  const registry = new ConnectionRegistry(opts.ports, opts.version);
+  const registry = new ConnectionRegistry(opts.extensionPort, opts.version);
   const queue = new TargetQueueManager();
   const ctx: ToolContext = { registry, queue };
   let listeners: Listeners;
+  let token: string;
   try {
-    listeners = await startListeners(registry, opts.ports, opts.host);
+    token = writeControlToken(opts.tokenPath);
+    listeners = await startListeners(
+      registry,
+      opts.extensionPort,
+      opts.host,
+      opts.allowedOrigins,
+    );
   } catch (err) {
     // Owner startup failed after winning the bind. Release the control port
     // so someone (maybe us, next round) can win it cleanly — returning null
@@ -191,7 +253,7 @@ async function tryStartOwner(
   wss.on(
     "connection",
     (ws: WebSocket, req: { headers: Record<string, unknown> }) =>
-      serveControlClient(ws, req, ctx, opts.version),
+      serveControlClient(ws, req, ctx, opts.version, token),
   );
   debugLog(`[control] OWNER on ${opts.host}:${opts.controlPort}`);
   return {
@@ -221,7 +283,7 @@ interface ForwarderRuntime {
  * connection later drops.
  */
 function tryStartForwarder(
-  opts: Required<Pick<RoleOptions, "version" | "host" | "controlPort">>,
+  opts: ResolvedOptions,
   onDown: () => void,
 ): Promise<ForwarderRuntime | null> {
   return new Promise((resolve) => {
@@ -244,7 +306,13 @@ function tryStartForwarder(
         const ack = FwdHelloAckSchema.parse(
           await peer.request(
             FWD.hello,
-            { pid: process.pid, version: opts.version },
+            {
+              pid: process.pid,
+              version: opts.version,
+              // Missing file (owner mid-startup, or a cross-user setup) sends
+              // "" — the owner rejects with the actionable reason.
+              token: readControlToken(opts.tokenPath) ?? "",
+            },
             { timeoutMs: FWD_HELLO_TIMEOUT_MS },
           ),
         );
@@ -272,11 +340,13 @@ function tryStartForwarder(
  * The returned Role outlives any single runtime.
  */
 export async function createRole(options: RoleOptions): Promise<Role> {
-  const opts = {
-    ports: options.ports,
+  const opts: ResolvedOptions = {
     version: options.version,
     host: options.host ?? mcpConfig.host,
     controlPort: options.controlPort ?? mcpConfig.controlPort,
+    extensionPort: options.extensionPort ?? mcpConfig.extensionPort,
+    allowedOrigins: options.allowedOrigins,
+    tokenPath: options.tokenPath ?? defaultTokenPath(),
   };
   const reassumeJitterMs = options.reassumeJitterMs ?? 2_000;
 

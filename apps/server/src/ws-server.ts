@@ -2,7 +2,14 @@ import { WebSocket, WebSocketServer } from "ws";
 
 import { mcpConfig } from "@monkbrowse/config/mcp.config";
 import { Peer } from "@monkbrowse/messaging";
-import { CONTROL, HelloSchema, TabsChangedSchema } from "@monkbrowse/protocol";
+import {
+  CONTROL,
+  type HelloAck,
+  HelloProbeSchema,
+  HelloSchema,
+  PROTOCOL_VERSION,
+  TabsChangedSchema,
+} from "@monkbrowse/protocol";
 
 import { debugLog } from "./log";
 import type { ConnectionRegistry } from "./registry";
@@ -11,23 +18,16 @@ import { wsToPeerSocket } from "./ws-adapter";
 const HELLO_TIMEOUT_MS = 10_000;
 const REBIND_INTERVAL_MS = 5_000;
 
-/** Try to bind one port; resolve the server, or null if the port is taken. */
-function bindPort(
-  registry: ConnectionRegistry,
-  port: number,
-  host: string,
-): Promise<WebSocketServer | null> {
+/** Try to bind the port; resolve the server, or null if the port is taken. */
+function bindPort(port: number, host: string): Promise<WebSocketServer | null> {
   return new Promise((resolve) => {
     const wss = new WebSocketServer({ port, host });
-    wss.once("listening", () => {
-      wss.on("connection", (ws) => handleConnection(registry, port, ws));
-      resolve(wss);
-    });
+    wss.once("listening", () => resolve(wss));
     wss.once("error", (err: NodeJS.ErrnoException) => {
       // Port busy (another monkbrowse server, a doctor, or a zombie). Never
-      // kill it — just skip this port. Killing risks a restart/kill loop.
+      // kill it — just skip. Killing risks a restart/kill loop.
       debugLog(
-        `[ws] port ${port} unavailable (${err.code ?? err.message}); skipping`,
+        `[ws] port ${port} unavailable (${err.code ?? err.message}); will retry`,
       );
       resolve(null);
     });
@@ -35,72 +35,91 @@ function bindPort(
 }
 
 export interface Listeners {
-  /** Live WebSocket servers, one per successfully bound port. */
-  readonly servers: WebSocketServer[];
-  /** Stop the rebind timer and close every bound server. */
+  /** The live WebSocket server, if the port is currently bound. */
+  readonly server: WebSocketServer | null;
+  /** Stop the rebind timer and close the bound server. */
   close(): void;
 }
 
 /**
- * Bind one WebSocketServer per configured port and wire the handshake. Ports
- * that are taken (usually by another monkbrowse instance) are retried every
+ * Bind THE extension port and wire the handshake for every profile. If the
+ * port is taken (usually by another monkbrowse instance) it is retried every
  * {@link REBIND_INTERVAL_MS}, so a half-bound instance heals itself when the
- * rival exits instead of staying silently dead. The registry is told which
- * ports are actually bound so tool errors can say the real reason.
+ * rival exits instead of staying silently dead. The registry is told whether
+ * the port is ours so tool errors can say the real reason.
+ *
+ * `allowedOrigins` is the exact set of `chrome-extension://<id>` Origins
+ * admitted — web pages can open WebSockets to 127.0.0.1, and an arbitrary
+ * extension must not get a free pass either, so anything else is dropped
+ * before the handshake.
  */
 export async function startListeners(
   registry: ConnectionRegistry,
-  ports: number[],
+  port: number,
   host: string = mcpConfig.host,
+  allowedOrigins: ReadonlySet<string>,
   rebindIntervalMs: number = REBIND_INTERVAL_MS,
 ): Promise<Listeners> {
-  const byPort = new Map<number, WebSocketServer>();
-  const range = `${host}:${ports[0]}-${ports[ports.length - 1]}`;
+  let wss: WebSocketServer | null = null;
   let closed = false;
+  // Sockets that have not completed hello. Bounded separately from the
+  // profile cap so unidentified connections can't accumulate unboundedly.
+  let pendingSockets = 0;
 
-  const bindMissing = async (): Promise<number[]> => {
-    const missing = ports.filter((p) => !byPort.has(p));
-    const bound = await Promise.all(
-      missing.map(async (port) => {
-        const wss = await bindPort(registry, port, host);
-        if (!wss) return null;
-        if (closed) {
-          // Teardown began while this bind was in flight — don't leak it.
-          wss.close();
-          return null;
-        }
-        byPort.set(port, wss);
-        return port;
-      }),
-    );
-    if (!closed) registry.setBoundPorts([...byPort.keys()]);
-    return bound.filter((p): p is number => p !== null);
+  const acceptConnections = (server: WebSocketServer): void => {
+    server.on("connection", (ws, req) => {
+      const origin = req.headers.origin;
+      if (typeof origin !== "string" || !allowedOrigins.has(origin)) {
+        debugLog(`[ws] refused connection with origin ${String(origin)}`);
+        ws.close();
+        return;
+      }
+      if (pendingSockets >= mcpConfig.maxPendingSockets) {
+        debugLog("[ws] pending-socket pool full; refusing connection");
+        ws.close();
+        return;
+      }
+      pendingSockets += 1;
+      handleConnection(registry, ws, () => {
+        pendingSockets -= 1;
+      });
+    });
   };
 
-  await bindMissing();
-  if (byPort.size === 0) {
-    debugLog(
-      `[ws] NO ports free in ${range} — another process holds them (another monkbrowse server, or a port forward). ` +
-        `Retrying every ${rebindIntervalMs / 1000}s; this instance will take over when the ports free up.`,
-    );
+  const tryBind = async (): Promise<boolean> => {
+    const bound = await bindPort(port, host);
+    if (!bound) return false;
+    if (closed) {
+      // Teardown began while this bind was in flight — don't leak it.
+      bound.close();
+      return false;
+    }
+    wss = bound;
+    acceptConnections(bound);
+    registry.setExtensionPortBound(true);
+    return true;
+  };
+
+  if (await tryBind()) {
+    debugLog(`[ws] listening on ${host}:${port}`);
   } else {
-    debugLog(`[ws] listening on ${range} (${byPort.size}/${ports.length} ports)`);
+    registry.setExtensionPortBound(false);
+    debugLog(
+      `[ws] extension port ${host}:${port} is TAKEN — another process holds it (another monkbrowse server, or a port forward). ` +
+        `Retrying every ${rebindIntervalMs / 1000}s; this instance will take over when it frees up.`,
+    );
   }
 
   let timer: ReturnType<typeof setInterval> | null = null;
   let rebinding = false;
-  if (byPort.size < ports.length) {
+  if (!wss) {
     timer = setInterval(() => {
       if (rebinding) return;
       rebinding = true;
-      void bindMissing()
-        .then((reclaimed) => {
-          if (reclaimed.length > 0) {
-            debugLog(
-              `[ws] reclaimed port(s) ${reclaimed.join(", ")} (${byPort.size}/${ports.length} bound)`,
-            );
-          }
-          if (byPort.size === ports.length && timer) {
+      void tryBind()
+        .then((bound) => {
+          if (bound && timer) {
+            debugLog(`[ws] reclaimed extension port ${port}`);
             clearInterval(timer);
             timer = null;
           }
@@ -119,27 +138,36 @@ export async function startListeners(
   }
 
   return {
-    get servers() {
-      return [...byPort.values()];
+    get server() {
+      return wss;
     },
     close() {
       if (closed) return; // idempotent
       closed = true;
       if (timer) clearInterval(timer);
       timer = null;
-      for (const wss of byPort.values()) wss.close();
+      wss?.close();
     },
   };
 }
 
 function handleConnection(
   registry: ConnectionRegistry,
-  port: number,
   ws: WebSocket,
+  onSettled: () => void,
 ): void {
   let adopted = false;
+  let settled = false;
   let helloTimer: ReturnType<typeof setTimeout> | null = null;
   let pingTimer: ReturnType<typeof setInterval> | null = null;
+
+  // The socket leaves the pending pool once it either completes hello or dies.
+  const settle = () => {
+    if (!settled) {
+      settled = true;
+      onSettled();
+    }
+  };
 
   const stopTimers = () => {
     if (helloTimer) {
@@ -156,34 +184,56 @@ function handleConnection(
     wsToPeerSocket(ws),
     {
       onRequest: async (type, payload) => {
-        if (type === CONTROL.hello) {
-          const hello = HelloSchema.parse(payload);
-          const ack = registry.handleHello(port, peer, hello);
-          if (ack.ok) {
-            adopted = true;
-            if (helloTimer) {
-              clearTimeout(helloTimer);
-              helloTimer = null;
-            }
-            if (pingTimer) clearInterval(pingTimer); // a duplicate hello must not leak
-            pingTimer = startPing(peer, () => stopTimers());
-          } else {
-            // Deliver the rejection ack, then drop the socket.
-            setTimeout(() => peer.close(), 50);
-          }
-          return ack;
+        if (type !== CONTROL.hello) {
+          throw new Error(`Unexpected request "${type}" before hello`);
         }
-        throw new Error(`Unexpected request "${type}" before hello`);
+        // Lenient pre-parse: a legacy (0.2) hello has no `protocol` field and
+        // would fail the strict schema silently. It still deserves an explicit
+        // rejection it can parse — including the `assignedPort` its ack schema
+        // requires (dead weight to 0.3 clients, ignored by non-strict zod).
+        const probe = HelloProbeSchema.safeParse(payload);
+        const clientProtocol = probe.success ? probe.data.protocol : undefined;
+        if (clientProtocol !== PROTOCOL_VERSION) {
+          const reason =
+            clientProtocol === undefined
+              ? "This monkbrowse extension predates the single-port protocol. Update the extension (Chrome Web Store, or reload the unpacked build), then reconnect."
+              : `Protocol mismatch: extension speaks v${clientProtocol}, server speaks v${PROTOCOL_VERSION}. Update the older side.`;
+          setTimeout(() => peer.close(), 50);
+          return {
+            ok: false,
+            protocol: PROTOCOL_VERSION,
+            serverVersion: registry.serverVersion,
+            reason,
+            assignedPort: 0,
+          };
+        }
+        const hello = HelloSchema.parse(payload);
+        const ack: HelloAck = registry.handleHello(peer, hello);
+        if (ack.ok) {
+          adopted = true;
+          settle();
+          if (helloTimer) {
+            clearTimeout(helloTimer);
+            helloTimer = null;
+          }
+          if (pingTimer) clearInterval(pingTimer); // a duplicate hello must not leak
+          pingTimer = startPing(peer, () => stopTimers());
+        } else {
+          // Deliver the rejection ack, then drop the socket.
+          setTimeout(() => peer.close(), 50);
+        }
+        return ack;
       },
       onNotify: (type, payload) => {
         if (type === CONTROL.tabsChanged) {
           const { tabs } = TabsChangedSchema.parse(payload);
-          registry.handleTabsChanged(port, peer, tabs);
+          registry.handleTabsChanged(peer, tabs);
         }
       },
       onClose: () => {
         stopTimers();
-        registry.handleDisconnect(port, peer);
+        settle();
+        if (adopted) registry.handleDisconnect(peer);
       },
     },
     { defaultTimeoutMs: mcpConfig.defaultTimeoutMs },
@@ -196,7 +246,7 @@ function handleConnection(
   // Drop sockets that never identify themselves.
   helloTimer = setTimeout(() => {
     if (!adopted) {
-      debugLog(`[ws:${port}] closing unidentified socket (no hello)`);
+      debugLog("[ws] closing unidentified socket (no hello)");
       peer.close();
     }
   }, HELLO_TIMEOUT_MS);

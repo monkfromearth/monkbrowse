@@ -10,7 +10,7 @@ export default defineConfig({
   manifest: {
     name: "Monkbrowse",
     description:
-      "Automate your logged-in Chrome from any MCP client — one profile per port, many tabs.",
+      "Automate your logged-in Chrome from any MCP client — every profile, many tabs, zero setup.",
     permissions: [
       "tabs",
       "scripting",
@@ -18,6 +18,9 @@ export default defineConfig({
       "offscreen",
       "alarms",
       "activeTab",
+      // Profile auto-naming: read the signed-in account's email (best-effort).
+      "identity",
+      "identity.email",
     ],
     host_permissions: ["<all_urls>"],
     action: {

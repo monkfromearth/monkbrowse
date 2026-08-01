@@ -24,7 +24,7 @@ import {
   UploadFileTool,
   WaitTool,
 } from "@monkbrowse/protocol";
-import { wait } from "@monkbrowse/utils";
+import { compositeTabId, wait } from "@monkbrowse/utils";
 
 import type { ConnectionRegistry, ProfileConnection } from "../registry";
 import type { TargetQueueManager } from "../queue";
@@ -52,11 +52,11 @@ function ok(text: string, extra: Content[] = []): ToolResult {
 /** Resolve profile + tab slot -> real tabId, then run `fn` serialized per tab. */
 async function onTab<T>(
   ctx: ToolContext,
-  args: { profile?: number | string; tab?: number },
+  args: { profile?: string; tab?: number },
   fn: (conn: ProfileConnection, tabId?: number) => Promise<T>,
 ): Promise<T> {
   const conn = ctx.registry.resolveProfile(args.profile);
-  ctx.registry.markUsed(conn.port); // this is a real action; list_tabs refresh is not
+  ctx.registry.markUsed(conn.profileId); // this is a real action; list_tabs refresh is not
   let tabId: number;
   if (args.tab != null) {
     let resolved = ctx.registry.tabIdForSlot(conn, args.tab);
@@ -74,8 +74,9 @@ async function onTab<T>(
   } else {
     tabId = ctx.registry.defaultSharedTab(conn);
   }
-  const key = `${conn.port}:${tabId}`;
-  return ctx.queue.enqueue(key, () => fn(conn, tabId));
+  return ctx.queue.enqueue(compositeTabId(conn.profileId, tabId), () =>
+    fn(conn, tabId),
+  );
 }
 
 export type ToolHandler = (
@@ -135,7 +136,7 @@ export const toolHandlers: Record<string, ToolHandler> = {
   },
 
   browser_snapshot: (ctx, raw) => {
-    const args = raw as { profile?: number | string; tab?: number };
+    const args = raw as { profile?: string; tab?: number };
     return onTab(ctx, args, async (conn, tabId) => {
       const snap = await captureAriaSnapshot(ctx.registry, conn, tabId);
       return { content: snap.content };
@@ -254,7 +255,7 @@ export const toolHandlers: Record<string, ToolHandler> = {
   },
 
   browser_reload: (ctx, raw) => {
-    const args = raw as { profile?: number | string; tab?: number };
+    const args = raw as { profile?: string; tab?: number };
     return onTab(ctx, args, async (conn, tabId) => {
       const res = await ctx.registry.send(conn, "browser_reload", { tabId });
       const snap = await captureAriaSnapshot(ctx.registry, conn, res.tabId);
@@ -341,7 +342,7 @@ export const toolHandlers: Record<string, ToolHandler> = {
     const res = await ctx.registry.send(conn, "browser_new_tab", {
       url: args.url,
     });
-    ctx.registry.markUsed(conn.port);
+    ctx.registry.markUsed(conn.profileId);
     await ctx.registry.refreshTabs(conn).catch(() => {});
     return ok(
       `Opened tab ${res.slot} in "${conn.label}"${args.url ? ` at ${args.url}` : ""}`,
@@ -385,16 +386,16 @@ export const toolHandlers: Record<string, ToolHandler> = {
           const host = hostOf(t.url);
           return `  ${t.slot}. ${t.title || "(untitled)"}${host ? ` — ${host}` : ""}${active}`;
         });
-        const header = `${conn.label} (port ${conn.port}):`;
+        const header = `${conn.label} — profile "${conn.slug}" (${conn.profileId.slice(0, 8)}):`;
         const body = lines.length
           ? lines
           : ["  (no shared tabs — share one in the monkbrowse popup)"];
         return [header, ...body].join("\n");
       }),
     );
-    const example = conns[0]!.port;
+    const example = conns[0]!.slug;
     return ok(
-      `Only tabs shared in the monkbrowse popup are listed. Address a tab as { profile, tab } — e.g. { profile: ${example}, tab: 1 }.\n\n` +
+      `Only tabs shared in the monkbrowse popup are listed. Address a tab as { profile, tab } — e.g. { profile: "${example}", tab: 1 }.\n\n` +
         sections.join("\n\n"),
     );
   },
@@ -411,7 +412,7 @@ export const toolHandlers: Record<string, ToolHandler> = {
       throw new Error(`No tab numbered ${args.tab} in profile "${conn.label}".`);
     }
     await ctx.registry.send(conn, "browser_switch_tab", { tabId });
-    ctx.registry.markUsed(conn.port);
+    ctx.registry.markUsed(conn.profileId);
     return ok(`Switched to tab ${args.tab} in "${conn.label}"`);
   },
 };

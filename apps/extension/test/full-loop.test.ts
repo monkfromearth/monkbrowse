@@ -3,7 +3,7 @@ import "./helpers/dom-env";
 import { beforeEach, describe, expect, test } from "bun:test";
 
 import { Peer } from "@monkbrowse/messaging";
-import type { Hello } from "@monkbrowse/protocol";
+import { type Hello, PROTOCOL_VERSION } from "@monkbrowse/protocol";
 
 // Real SERVER code (imported across the workspace; no ws needed on this path).
 import { TargetQueueManager } from "../../server/src/queue";
@@ -28,7 +28,7 @@ const buffer = createLogBuffer();
 let chrome: FakeChromeHandle;
 
 async function connectLoop(): Promise<ToolContext> {
-  const registry = new ConnectionRegistry([PORT], "test");
+  const registry = new ConnectionRegistry(PORT, "test");
   const ctx: ToolContext = { registry, queue: new TargetQueueManager() };
 
   const [serverSide, extSide] = linkedSockets();
@@ -48,12 +48,13 @@ async function connectLoop(): Promise<ToolContext> {
   await setShared(tab.id, true);
   const tabs = await enumerateSharedTabs();
   const hello: Hello = {
+    protocol: PROTOCOL_VERSION,
     profileId: "p",
     label: "Loop",
     extVersion: "0",
     tabs,
   };
-  const ack = registry.handleHello(PORT, serverPeer, hello);
+  const ack = registry.handleHello(serverPeer, hello);
   expect(ack.ok).toBe(true);
   return ctx;
 }
@@ -72,7 +73,7 @@ describe("full loop: MCP tool → server → messaging → executor → DOM", ()
   test("snapshot reflects the real page", async () => {
     document.body.innerHTML = `<h1>Loop Page</h1><button>Do it</button>`;
     const ctx = await connectLoop();
-    const out = textOf(await toolHandlers.browser_snapshot!(ctx, { profile: PORT }));
+    const out = textOf(await toolHandlers.browser_snapshot!(ctx, { profile: "loop" }));
     expect(out).toContain("Loop Page");
     expect(out).toContain('button "Do it"');
     // (URL comes from the page's location.href, which is about:blank under happy-dom)
@@ -85,10 +86,10 @@ describe("full loop: MCP tool → server → messaging → executor → DOM", ()
     const ctx = await connectLoop();
 
     // find the ref the snapshot assigned
-    const snap = textOf(await toolHandlers.browser_snapshot!(ctx, { profile: PORT }));
+    const snap = textOf(await toolHandlers.browser_snapshot!(ctx, { profile: "loop" }));
     const ref = snap.match(/\[ref=(e\d+)\]/)![1]!;
     await toolHandlers.browser_click!(ctx, {
-      profile: PORT,
+      profile: "loop",
       tab: 1,
       ref,
       element: "Submit",
@@ -99,10 +100,10 @@ describe("full loop: MCP tool → server → messaging → executor → DOM", ()
   test("type fills a real input", async () => {
     document.body.innerHTML = `<input />`;
     const ctx = await connectLoop();
-    const snap = textOf(await toolHandlers.browser_snapshot!(ctx, { profile: PORT }));
+    const snap = textOf(await toolHandlers.browser_snapshot!(ctx, { profile: "loop" }));
     const ref = snap.match(/\[ref=(e\d+)\]/)![1]!;
     await toolHandlers.browser_type!(ctx, {
-      profile: PORT,
+      profile: "loop",
       ref,
       element: "field",
       text: "hello world",
@@ -113,7 +114,7 @@ describe("full loop: MCP tool → server → messaging → executor → DOM", ()
   test("navigate updates the real tab", async () => {
     const ctx = await connectLoop();
     await toolHandlers.browser_navigate!(ctx, {
-      profile: PORT,
+      profile: "loop",
       url: "https://elsewhere.example",
     });
     expect(chrome.tabs.find((t) => t.id === 100)!.url).toBe(
@@ -126,7 +127,7 @@ describe("full loop: MCP tool → server → messaging → executor → DOM", ()
     const ctx = await connectLoop();
     const out = textOf(
       await toolHandlers.browser_evaluate!(ctx, {
-        profile: PORT,
+        profile: "loop",
         expression: "Number(document.getElementById('n').textContent) * 2",
       }),
     );

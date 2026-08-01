@@ -8,6 +8,12 @@ export const appConfig = {
   /** Chrome Web Store listing. */
   webStoreUrl:
     "https://chromewebstore.google.com/detail/monkbrowse/ilkfoegakbcdibloiddkcbnpgjkgjgmd",
+  /**
+   * The published extension's id — the default entry in the extension-port
+   * Origin allow-list (`chrome-extension://<id>`). Unpacked/dev builds have
+   * path-derived ids; allow those with `--allow-extension`.
+   */
+  webStoreExtensionId: "ilkfoegakbcdibloiddkcbnpgjkgjgmd",
 } as const;
 
 export type AppConfig = typeof appConfig;

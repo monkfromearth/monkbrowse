@@ -1,5 +1,6 @@
 import { afterAll, describe, expect, test } from "bun:test";
 
+import { mcpConfig } from "@monkbrowse/config/mcp.config";
 import { Peer, type PeerSocket } from "@monkbrowse/messaging";
 import { HelloSchema } from "@monkbrowse/protocol";
 
@@ -10,9 +11,9 @@ import { KIND, TO } from "../lib/constants";
 
 /**
  * The offscreen document's connection logic against a REAL WebSocket server
- * and the REAL registry: happy-path connect, the bug-#1 rejection path
- * ("port already in use" must surface as a status error, not a silent
- * offline), status re-query, and recovery once the rival goes away.
+ * and the REAL registry: happy-path connect (assigned label/slug persisted),
+ * server rejection surfacing as a status error (not a silent offline), the
+ * legacy-0.2-server detection, status re-query, and recovery.
  *
  * The socket layer is Bun.serve (test-only glue) because `ws` belongs to
  * apps/server alone; everything that matters — registry semantics, the Peer
@@ -20,87 +21,76 @@ import { KIND, TO } from "../lib/constants";
  */
 
 const HOST = "127.0.0.1";
-const PORT_A = 22400;
-const PORT_B = 22401;
+const PORT = 22400;
+// The offscreen module dials mcpConfig.extensionPort. Point it at the test
+// server BEFORE the module import below; config objects are plain (not
+// frozen) precisely so tests can do this.
+(mcpConfig as { extensionPort: number }).extensionPort = PORT;
 
-function startServer(port: number): {
-  registry: ConnectionRegistry;
-  stop(): void;
-} {
-  const registry = new ConnectionRegistry([port], "test");
-  interface Rec {
-    onMsg?: (d: string) => void;
-    onClose?: () => void;
-  }
-  const conns = new Map<unknown, Rec>();
-  const server = Bun.serve({
-    port,
-    hostname: HOST,
-    fetch(req, srv) {
-      if (srv.upgrade(req)) return undefined;
-      return new Response("websocket only", { status: 400 });
-    },
-    websocket: {
-      open(ws) {
-        const rec: Rec = {};
-        conns.set(ws, rec);
-        const socket: PeerSocket = {
-          send: (d) => ws.send(d),
-          close: () => ws.close(),
-          onMessage: (cb) => {
-            rec.onMsg = cb;
-          },
-          onClose: (cb) => {
-            rec.onClose = cb;
-          },
-        };
-        const peer: Peer = new Peer(socket, {
-          onRequest: (type, payload) => {
-            if (type === "hello") {
-              return registry.handleHello(port, peer, HelloSchema.parse(payload));
-            }
-            throw new Error(`Unexpected request "${type}"`);
-          },
-          onClose: () => registry.handleDisconnect(port, peer),
-        });
-      },
-      message(ws, data) {
-        conns.get(ws)?.onMsg?.(String(data));
-      },
-      close(ws) {
-        conns.get(ws)?.onClose?.();
-        conns.delete(ws);
-      },
-    },
-  });
-  return { registry, stop: () => server.stop(true) };
-}
+/**
+ * How the stub server answers a hello:
+ * accept  — real registry adoption (the production path)
+ * reject  — a canned ok:false (stands in for protocol mismatch / cap)
+ * legacy  — a 0.2-shaped ack (assignedPort, no protocol)
+ */
+let helloMode: "accept" | "reject" | "legacy" = "accept";
+const registry = new ConnectionRegistry(PORT, "test");
 
-/** A rival extension install: browser-style WebSocket + Peer, real hello. */
-async function connectRival(port: number, profileId: string): Promise<Peer> {
-  const ws = new WebSocket(`ws://${HOST}:${port}`);
-  const socket: PeerSocket = {
-    send: (d) => ws.send(d),
-    close: () => ws.close(),
-    onMessage: (cb) =>
-      ws.addEventListener("message", (e) => {
-        if (typeof e.data === "string") cb(e.data);
-      }),
-    onClose: (cb) => ws.addEventListener("close", () => cb()),
-  };
-  const peer = new Peer(socket);
-  await new Promise<void>((resolve, reject) => {
-    ws.addEventListener("open", () => resolve());
-    ws.addEventListener("error", () => reject(new Error("rival connect failed")));
-  });
-  const ack = (await peer.request(
-    "hello",
-    { profileId, label: "Rival", extVersion: "0", tabs: [] },
-    { timeoutMs: 3000 },
-  )) as { ok: boolean };
-  expect(ack.ok).toBe(true);
-  return peer;
+interface Rec {
+  onMsg?: (d: string) => void;
+  onClose?: () => void;
 }
+const conns = new Map<unknown, Rec>();
+const server = Bun.serve({
+  port: PORT,
+  hostname: HOST,
+  fetch(req, srv) {
+    if (srv.upgrade(req)) return undefined;
+    return new Response("websocket only", { status: 400 });
+  },
+  websocket: {
+    open(ws) {
+      const rec: Rec = {};
+      conns.set(ws, rec);
+      const socket: PeerSocket = {
+        send: (d) => ws.send(d),
+        close: () => ws.close(),
+        onMessage: (cb) => {
+          rec.onMsg = cb;
+        },
+        onClose: (cb) => {
+          rec.onClose = cb;
+        },
+      };
+      const peer: Peer = new Peer(socket, {
+        onRequest: (type, payload) => {
+          if (type !== "hello") throw new Error(`Unexpected request "${type}"`);
+          if (helloMode === "reject") {
+            return {
+              ok: false,
+              protocol: 1,
+              serverVersion: "test",
+              reason: "Profile cap reached (test rejection).",
+            };
+          }
+          if (helloMode === "legacy") {
+            return { ok: true, assignedPort: PORT, serverVersion: "0.2.1" };
+          }
+          return registry.handleHello(peer, HelloSchema.parse(payload));
+        },
+        onClose: () => registry.handleDisconnect(peer),
+      });
+    },
+    message(ws, data) {
+      conns.get(ws)?.onMsg?.(String(data));
+    },
+    close(ws) {
+      conns.get(ws)?.onClose?.();
+      conns.delete(ws);
+    },
+  },
+});
+afterAll(() => server.stop(true));
 
 // --- chrome.runtime stub: just enough for the offscreen module ---
 interface StatusReport {
@@ -108,7 +98,7 @@ interface StatusReport {
   error: string | null;
 }
 const statusReports: StatusReport[] = [];
-let assignedPort = PORT_A;
+const assignedReports: { label: string; slug: string }[] = [];
 const offscreenListeners: ((msg: unknown) => void)[] = [];
 
 (globalThis as unknown as { chrome: unknown }).chrome = {
@@ -119,8 +109,13 @@ const offscreenListeners: ((msg: unknown) => void)[] = [];
         return {
           ok: true,
           result: {
-            hello: { profileId: "me", label: "Me", extVersion: "0", tabs: [] },
-            assignedPort,
+            hello: {
+              protocol: 1,
+              profileId: "me-uuid",
+              label: "Me",
+              extVersion: "0",
+              tabs: [],
+            },
           },
         };
       }
@@ -128,6 +123,13 @@ const offscreenListeners: ((msg: unknown) => void)[] = [];
         statusReports.push({
           connected: Boolean(m.connected),
           error: (m.error as string | null) ?? null,
+        });
+        return { ok: true, result: { ok: true } };
+      }
+      if (m.kind === KIND.assigned) {
+        assignedReports.push({
+          label: String(m.label),
+          slug: String(m.slug),
         });
         return { ok: true, result: { ok: true } };
       }
@@ -151,37 +153,26 @@ async function until(cond: () => boolean, what: string, ms = 4_000): Promise<voi
   if (!cond()) throw new Error(`Timed out waiting for ${what}`);
 }
 
-const serverA = startServer(PORT_A);
-const serverB = startServer(PORT_B);
-afterAll(() => {
-  serverA.stop();
-  serverB.stop();
-});
-
-describe("offscreen connection lifecycle (real sockets + real registry)", () => {
-  test("connects and reports connected:true", async () => {
+describe("offscreen connection lifecycle (real socket + real registry, one port)", () => {
+  test("connects, reports connected:true, persists the assigned label + slug", async () => {
     await import("../entrypoints/offscreen/main"); // module boots + connects
-    await until(
-      () => statusReports.some((s) => s.connected),
-      "initial connect",
-    );
-    expect(serverA.registry.listConnected().length).toBe(1);
+    await until(() => statusReports.some((s) => s.connected), "initial connect");
+    expect(registry.listConnected().length).toBe(1);
     expect(statusReports.at(-1)?.error).toBeNull();
+    await until(() => assignedReports.length > 0, "assigned persistence");
+    expect(assignedReports.at(-1)).toEqual({ label: "Me", slug: "me" });
   });
 
-  test("a rival on the target port surfaces the rejection reason (bug #1)", async () => {
-    await connectRival(PORT_B, "rival-profile");
+  test("a server rejection surfaces the reason (not a silent offline)", async () => {
+    helloMode = "reject";
     statusReports.length = 0;
-    assignedPort = PORT_B; // user re-points at the contested port
     toOffscreen(KIND.reconnect);
     await until(
       () => statusReports.some((s) => !s.connected && s.error != null),
       "rejection report",
     );
     const rejected = statusReports.find((s) => s.error != null)!;
-    expect(rejected.error).toContain("already in use");
-    // The rival keeps its slot — no eviction.
-    expect(serverB.registry.listConnected()[0]?.label).toBe("Rival");
+    expect(rejected.error).toContain("cap");
   });
 
   test("a status query re-reports the offline state with the reason", async () => {
@@ -189,22 +180,31 @@ describe("offscreen connection lifecycle (real sockets + real registry)", () => 
     toOffscreen(KIND.statusQuery);
     await until(() => statusReports.length > 0, "status re-report");
     expect(statusReports[0]?.connected).toBe(false);
-    expect(statusReports[0]?.error).toContain("already in use");
+    expect(statusReports[0]?.error).toContain("cap");
   });
 
-  test("recovers once the rival disconnects and a reconnect is asked", async () => {
-    serverB.registry.closeAll(); // the rival install goes away
+  test("a legacy (0.2) server is detected and named as the fix", async () => {
+    helloMode = "legacy";
+    statusReports.length = 0;
+    toOffscreen(KIND.reconnect);
     await until(
-      () => serverB.registry.listConnected().length === 0,
-      "rival gone",
+      () => statusReports.some((s) => s.error != null),
+      "legacy-server report",
     );
+    expect(statusReports.find((s) => s.error != null)!.error).toMatch(
+      /[Uu]pdate the server/,
+    );
+  });
+
+  test("recovers once the server behaves and a reconnect is asked", async () => {
+    helloMode = "accept";
     statusReports.length = 0;
     toOffscreen(KIND.reconnect);
     await until(
       () => statusReports.some((s) => s.connected),
-      "reconnect after rival left",
+      "reconnect after recovery",
     );
-    expect(serverB.registry.listConnected()[0]?.label).toBe("Me");
+    expect(registry.listConnected()[0]?.label).toBe("Me");
     expect(statusReports.at(-1)?.error).toBeNull();
   });
 });

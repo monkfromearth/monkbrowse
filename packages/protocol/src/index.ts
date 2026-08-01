@@ -10,8 +10,10 @@ export {
   retryableMessages,
 } from "./messages";
 export {
+  PROTOCOL_VERSION,
   HelloSchema,
   type Hello,
+  HelloProbeSchema,
   HelloAckSchema,
   type HelloAck,
   TabsChangedSchema,

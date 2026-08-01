@@ -1,6 +1,7 @@
 # Shared daemon: browser tools in every AI session
 
 **Status:** implemented 2026-08-01 (`apps/server/src/control/role.ts`) · **Date:** 2026-07-31
+*(The profile port range 9222–9241 described below is historical — superseded by the single-port model; see [2026-08-01-single-port-design.md](2026-08-01-single-port-design.md).)*
 **Visual:** [docs/multi-session-flow.html](../multi-session-flow.html) — interactive diagram of election, forwarding, and promotion (open in a browser).
 
 ## The problem

@@ -1,8 +1,8 @@
-import type { Hello } from "@monkbrowse/protocol";
+import { type Hello, PROTOCOL_VERSION } from "@monkbrowse/protocol";
 
 import { KIND, TO } from "./constants";
 import { execWire } from "./executor";
-import { getIdentity } from "./identity";
+import { getIdentity, saveAssigned } from "./identity";
 import { isShareAll, setManyShared, setShareAll, setShared } from "./shares";
 import { enumeratePopupTabs, enumerateSharedTabs } from "./tabs";
 
@@ -31,7 +31,6 @@ export function createBgCore(deps: BgCoreDeps): BgCore {
   let connected = false;
   // Why we're offline (the server's rejection reason etc.), for the popup.
   let lastError: string | null = null;
-  let currentPort: number | null = null;
   let currentLabel = "";
   const activity = new Map<number, number>();
 
@@ -62,16 +61,18 @@ export function createBgCore(deps: BgCoreDeps): BgCore {
     return { tabs: await enumeratePopupTabs(), shareAll: await isShareAll() };
   }
 
-  async function buildHello(): Promise<{ hello: Hello; assignedPort: number }> {
-    const { profileId, port, label } = await getIdentity();
+  async function buildHello(): Promise<{ hello: Hello }> {
+    const { profileId, label, slug } = await getIdentity();
     const tabs = await enumerateSharedTabs();
     const hello: Hello = {
+      protocol: PROTOCOL_VERSION,
       profileId,
       label,
+      slug: slug || undefined,
       extVersion: chrome.runtime.getManifest().version,
       tabs,
     };
-    return { hello, assignedPort: port };
+    return { hello };
   }
 
   async function handleMessage(msg: {
@@ -91,9 +92,15 @@ export function createBgCore(deps: BgCoreDeps): BgCore {
       }
       case KIND.helloInfo: {
         const hello = await buildHello();
-        currentPort = hello.assignedPort;
         currentLabel = hello.hello.label;
         return hello;
+      }
+      case KIND.assigned: {
+        // The server's hello ack named us — persist so the slug survives
+        // owner restarts and the popup shows the assigned label.
+        await saveAssigned(String(msg.label ?? ""), String(msg.slug ?? ""));
+        currentLabel = String(msg.label ?? "");
+        return { ok: true };
       }
       case KIND.socketStatus:
         connected = Boolean(msg.connected);
@@ -104,7 +111,6 @@ export function createBgCore(deps: BgCoreDeps): BgCore {
       case KIND.getState:
         return {
           connected,
-          port: currentPort,
           label: currentLabel,
           lastError,
         };

@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -116,6 +116,13 @@ function readControlToken(path: string): string | null {
   }
 }
 
+/** Constant-time token check (a cross-user prober must learn nothing from timing). */
+function tokenMatches(presented: string, expected: string): boolean {
+  const a = Buffer.from(presented);
+  const b = Buffer.from(expected);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
 interface OwnerRuntime {
   ctx: ToolContext;
   close(): Promise<void>;
@@ -184,7 +191,7 @@ function serveControlClient(
     onRequest: async (type, payload) => {
       if (type === FWD.hello) {
         const hello = FwdHelloSchema.parse(payload);
-        if (hello.token !== token) {
+        if (!tokenMatches(hello.token, token)) {
           debugLog("[control] refused client with a wrong control token");
           return {
             ok: false,

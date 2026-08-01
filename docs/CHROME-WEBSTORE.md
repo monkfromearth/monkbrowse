@@ -67,7 +67,7 @@ monkbrowse connects your browser to a local AI assistant (via the Model Context 
 | `tabs` | List the tabs you choose to share and read their title/URL so you can pick which ones the AI may use and so the AI can target a specific tab. |
 | `scripting` | Inject a content script into a shared tab to read its accessibility structure and perform the actions you ask for (click, type, scroll). |
 | `storage` | Remember your per-tab share choices and this profile's identity (name, stable id) across browser restarts. |
-| `identity`, `identity.email` | Auto-name this Chrome profile from its signed-in account (email local part) so the AI can address it without you typing a name. Read once, stored locally, never transmitted beyond your local server. |
+| `identity`, `identity.email` (optional) | Requested only when you save an empty profile name: auto-names this Chrome profile from its signed-in account (email local part) so the AI can address it without you typing a name. Read locally, stored locally, never transmitted beyond your local server. Declining just means the server assigns a generic name. |
 | `offscreen` | Hold the local WebSocket connection to the monkbrowse server in an offscreen document so it survives the service worker sleeping. |
 | `alarms` | Periodically wake the extension to keep the local connection alive. |
 | `activeTab` | Resolve the currently active tab when a request does not name one. |

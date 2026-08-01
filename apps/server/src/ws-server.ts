@@ -158,6 +158,10 @@ function handleConnection(
 ): void {
   let adopted = false;
   let settled = false;
+  // The profileId this socket first identified as. One socket = one profile:
+  // a rebind to a different id would leave the first profile's slot pointing
+  // at a live peer it no longer owns.
+  let boundProfileId: string | null = null;
   let helloTimer: ReturnType<typeof setTimeout> | null = null;
   let pingTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -208,9 +212,20 @@ function handleConnection(
           };
         }
         const hello = HelloSchema.parse(payload);
+        if (boundProfileId && hello.profileId !== boundProfileId) {
+          setTimeout(() => peer.close(), 50);
+          return {
+            ok: false,
+            protocol: PROTOCOL_VERSION,
+            serverVersion: registry.serverVersion,
+            reason:
+              "This socket already identified as a different profile. Reconnect to switch profiles.",
+          } satisfies HelloAck;
+        }
         const ack: HelloAck = registry.handleHello(peer, hello);
         if (ack.ok) {
           adopted = true;
+          boundProfileId = hello.profileId;
           settle();
           if (helloTimer) {
             clearTimeout(helloTimer);

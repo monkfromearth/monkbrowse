@@ -499,6 +499,14 @@ async function load(): Promise<void> {
 }
 
 document.getElementById("save")!.addEventListener("click", async () => {
+  if (!labelInput.value.trim()) {
+    // Empty name = "auto-name me": ask for the optional identity permission
+    // (this click is the required user gesture). Denied is fine — the server
+    // assigns a unique chrome-N instead.
+    await chrome.permissions
+      .request({ permissions: ["identity", "identity.email"] })
+      .catch(() => false);
+  }
   await saveSettings(labelInput.value);
   await chrome.runtime.sendMessage({ to: TO.bg, kind: KIND.settingsChanged });
   saved.classList.add("show");

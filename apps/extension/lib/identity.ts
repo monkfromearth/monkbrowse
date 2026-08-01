@@ -12,11 +12,16 @@ export interface Identity {
  * Best-effort auto-label from the Chrome profile itself, so profiles get a
  * meaningful unique name without the user typing one. Chrome only exposes the
  * signed-in account (not the local profile name), so this is the email's
- * local part ("sameer.khan@gmail.com" -> "sameer.khan"); empty when signed
- * out, denied, or unavailable — the server then assigns `chrome-N`.
+ * local part ("sameer.khan@gmail.com" -> "sameer.khan"). The identity
+ * permission is OPTIONAL (the popup requests it on a user gesture); without
+ * the grant, or signed out, this is "" and the server assigns `chrome-N`.
  */
 async function autoLabel(): Promise<string> {
   try {
+    const granted = await chrome.permissions.contains({
+      permissions: ["identity"],
+    });
+    if (!granted) return "";
     const info = await chrome.identity.getProfileUserInfo({
       accountStatus: "ANY" as chrome.identity.AccountStatus,
     });
@@ -68,8 +73,12 @@ export async function saveSettings(label: string): Promise<void> {
 
 /** Persist the label + slug the server assigned in its hello ack. */
 export async function saveAssigned(label: string, slug: string): Promise<void> {
+  const s = await chrome.storage.local.get([STORAGE.label]);
+  const existing = ((s[STORAGE.label] as string | undefined) ?? "").trim();
+  // The slug always sticks; the label only fills a gap. A user-chosen label
+  // must never be clobbered by an ack from an in-flight (pre-edit) hello.
   await chrome.storage.local.set({
-    [STORAGE.label]: label,
+    ...(existing ? {} : { [STORAGE.label]: label }),
     [STORAGE.slug]: slug,
   });
 }

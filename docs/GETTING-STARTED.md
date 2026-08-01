@@ -20,7 +20,7 @@ The server is on npm, so your client just runs it — nothing to download or bui
 }
 ```
 
-One-click buttons and the exact spot each client keeps this are on the **[Install page](https://monkfromearth.github.io/monkbrowse/guide/install)**. Options (rarely needed): `--port <n>` (default `9222`) moves the extension port, `--control-port <n>` (default `9219`) moves the session control port, and `--allow-extension <id...>` allow-lists extra extension ids (needed for unpacked/dev builds — see below).
+One-click buttons and the exact spot each client keeps this are on the **[Install page](https://monkfromearth.github.io/monkbrowse/guide/install)**. Options (rarely needed): `--control-port <n>` (default `9219`) moves the session control port, and `--allow-extension <id...>` allow-lists extra extension ids (needed for unpacked/dev builds — see below). `--port <n>` exists for tests only: the extension always dials `127.0.0.1:9222`, so moving the server's port without rebuilding the extension just breaks the connection.
 
 ## 2. Install the extension in your first profile
 

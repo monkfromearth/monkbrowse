@@ -31,8 +31,10 @@ Branch: `2026-08-01-single-port` · stacked on `2026-08-01-shared-daemon-share-a
 - **Profile auto-naming.** With no user label, the extension derives one
   from the Chrome profile's signed-in account (chrome.identity email
   local-part, e.g. `sameer.khan`); signed-out/denied profiles get server
-  defaults `chrome-1`, `chrome-2` — always unique, never a conflict. New
-  `identity` + `identity.email` permissions.
+  defaults `chrome-1`, `chrome-2` — always unique, never a conflict.
+  `identity` + `identity.email` are **optional permissions**, requested by
+  the popup only when you save an empty name (a required permission would
+  disable every existing install on auto-update until re-approved).
 - **Explicit protocol negotiation.** `Hello` carries `protocol: 1`; the ack
   echoes the server's. A 0.2 extension gets a parseable "update the
   extension" rejection (via a lenient pre-parse + a compat `assignedPort: 0`
@@ -68,3 +70,9 @@ detection + assigned-slug persistence. The 13-check Chrome e2e reworked for
 the fixed port (Chrome first to learn the unpacked id, `--allow-extension`,
 scratch $HOME for the token, fail-fast if 9222/9219 are taken) — all
 passing end to end.
+
+CodeRabbit on the branch diff: 5 findings, all addressed — optional
+identity permission (auto-update safety), a socket is bound to its first
+profileId (no mid-connection rebind), constant-time control-token compare,
+user labels never clobbered by an in-flight ack, `--port` documented as
+test-only.

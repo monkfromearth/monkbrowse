@@ -105,6 +105,11 @@ export async function startListeners(
             timer = null;
           }
         })
+        .catch((err: unknown) => {
+          // bindPort resolves rather than rejects, but a retry loop must
+          // never be the source of an unhandled rejection.
+          debugLog(`[ws] rebind attempt failed: ${String(err)}`);
+        })
         .finally(() => {
           rebinding = false;
         });

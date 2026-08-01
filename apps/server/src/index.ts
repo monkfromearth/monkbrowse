@@ -59,6 +59,11 @@ program
     const portCount = intOption("--ports", opts.ports, 1, 100);
     const controlPort = intOption("--control-port", opts.controlPort, 1, 65535);
     const ports = listPorts({ basePort, portCount });
+    if (ports.includes(controlPort)) {
+      program.error(
+        `--control-port ${controlPort} falls inside the profile port range ${ports[0]}-${ports[ports.length - 1]}; pick a port outside it.`,
+      );
+    }
 
     // Owner election: first process to bind the control port runs the real
     // server; every other process forwards its session's tool calls to it.

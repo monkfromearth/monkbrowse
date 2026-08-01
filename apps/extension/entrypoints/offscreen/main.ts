@@ -143,9 +143,11 @@ async function connect(): Promise<void> {
           socket.close(); // onClose schedules the retry
         }
       } catch (err) {
-        // Transient handshake failure — let onClose schedule a reconnect.
+        // Transient handshake failure — report now (with the reason), then
+        // let onClose schedule the reconnect.
         console.error("[offscreen] handshake failed:", err);
         lastError = err instanceof Error ? err.message : String(err);
+        reportStatus(false);
         socket.close();
       }
     })();

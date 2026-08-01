@@ -15,7 +15,9 @@
  *      and the surviving session keeps driving the browser.
  *
  * Uses scratch ports (9319/9322+) so a live monkbrowse install is untouched.
- * Requires: Google Chrome at the standard macOS path (override with CHROME).
+ * Requires a Chrome for Testing / Chromium build (branded Chrome >=137
+ * ignores --load-extension). Auto-detects a puppeteer-cached mac-arm64 CfT;
+ * every other platform sets CHROME=/path/to/chromium explicitly.
  */
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -52,7 +54,9 @@ const DEBUG_PORT = 9400 + Math.floor(Math.random() * 500);
 
 const cleanups = [];
 function cleanup() {
-  for (const fn of cleanups.reverse()) {
+  // Copy before reversing: cleanup can run more than once (fail() mid-run,
+  // then the final call) and must tear down in the same order every time.
+  for (const fn of [...cleanups].reverse()) {
     try {
       fn();
     } catch {}

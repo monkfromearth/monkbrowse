@@ -31,8 +31,9 @@ listener surface from 21 sockets to 2.
 
 - **:9222** — the one extension port. All profiles, all installs connect
   here. Plain `ws://` on loopback everywhere (both ports) — no TLS; the
-  transport never leaves 127.0.0.1 and authenticity comes from the Origin
-  check + control token below, not from certificates.
+  transport never leaves 127.0.0.1. Authenticity comes from the control
+  token below; the Origin check is only a browser-exclusion filter (it keeps
+  web pages out, it does not authenticate anything).
 - **:9219** — the control port (owner election + forwarders), unchanged.
 - The registry keys on `profileId`. A reconnect with the same profileId
   replaces its own slot; different profileIds coexist on the same socket
@@ -44,8 +45,10 @@ Raw labels are display strings — case, spaces, emoji, unicode. Matching on
 them invites "Work" vs "work" vs "Work " bugs. So every profile gets a
 **slug**, derived server-side from its label: lowercase, alphanumerics
 kept, everything else collapsed to single dashes, trimmed
-(`"Work Laptop 💻"` → `work-laptop`). Slug collisions get a numeric suffix
-in connection order (`work-laptop-2`).
+(`"Work Laptop 💻"` → `work-laptop`). A label that normalizes to nothing
+(symbols-only, whitespace, pure emoji) falls back to the server-assigned
+default (`chrome-N`) instead of an empty slug. Slug collisions get a
+numeric suffix in connection order (`work-laptop-2`).
 
 The AI's `profile` argument resolves, in order:
 
@@ -61,14 +64,16 @@ Ambiguity throws an actionable error listing candidates as
 `slug (profileId-prefix)`; `browser_list_tabs` prints the same pair.
 Profiles with empty labels get server-assigned defaults (`chrome-1`,
 `chrome-2`); the extension persists its assigned label after the first ack
-so it survives server restarts. **Slugs are pinned to profileIds**: the
-owner keeps a `slug -> profileId` reservation for as long as it runs, so a
-reconnect always gets its old slug back and a slug can never silently start
-pointing at a *different* profile (a label edit re-slugs on the next
-reconnect, and the old slug stays reserved-but-stale rather than being
-handed to someone else). An in-flight AI conversation therefore either
-reaches the same profile or gets a clear "unknown profile" error — never a
-misroute.
+so it survives server restarts. **Slugs are pinned to profileIds and survive owner
+restarts**: the ack echoes the assigned slug and the extension persists it
+next to its label, re-announcing it on every hello — so a promoted or
+restarted owner rebuilds the same `slug -> profileId` map from the
+extensions themselves (collisions broken deterministically: announced slug
+wins over derived, ties by profileId sort). A slug can never silently start
+pointing at a *different* profile; a label edit re-slugs on the next
+reconnect and the old slug stays reserved-but-stale for that owner's
+lifetime. An in-flight AI conversation therefore either reaches the same
+profile or gets a clear "unknown profile" error — never a misroute.
 
 Composite tab ids change from `port:tabId` to `profileId:tabId` internally
 (uuids contain no `:`, so parsing stays unambiguous); user-facing addressing
@@ -118,9 +123,11 @@ Version negotiation is made explicit rather than accidental: `Hello` gains a
 required `protocol: 1` field (integer, bumped on breaking wire changes) and
 the ack echoes the server's. The exact rules:
 
-- **0.2 extension → 0.3 server**: hello has no `protocol` field → schema
-  parse fails → server acks `ok:false` with "update the extension" and
-  closes. The popup shows that reason via the existing offline-reason path.
+- **0.2 extension → 0.3 server**: the hello handler parses with a lenient
+  pre-schema (`{ protocol?: number }`) *before* the strict one, so even a
+  0.2-shaped hello gets an explicit `ok:false` "update the extension" ack
+  it can parse — rejection is reachable for legacy clients, not just a
+  silent drop. The popup shows the reason via the offline-reason path.
 - **0.3 extension → 0.2 server**: the old server ignores unknown hello
   fields and acks with `assignedPort` — which 0.3's `HelloAck` schema no
   longer accepts → the extension surfaces "update the server (`npx
@@ -133,10 +140,11 @@ server; a 0.2-shaped ack fixture against the 0.3 extension parser).
 
 ## Security: localhost is not a trust boundary
 
-Web pages can open WebSockets to `127.0.0.1`. Today (and in the current
-code) that means a malicious page could connect to the **control port** and
-speak `call_tool` — driving the user's real Chrome from a drive-by website.
-The single-port redesign is the moment to close this:
+Web pages can open WebSockets to `127.0.0.1` — and this port executes tool
+calls, so a drive-by website must never be able to speak to it. An interim
+mitigation shipped 2026-08-01: the control listener refuses any upgrade
+carrying an `Origin` header and gates `call_tool` behind an accepted
+`fwd_hello`. The 0.3 redesign completes the story:
 
 - **Control port (:9219)** — reject any WebSocket upgrade that carries an
   `Origin` header **at all**, whatever its value (`https:`, `null`,
@@ -159,7 +167,10 @@ The single-port redesign is the moment to close this:
   runaway client can't exhaust the owner. Policy: **reject new** sockets at
   the cap (never evict a live profile), with one exception — a hello whose
   profileId already holds a slot replaces its own old socket even at the
-  cap, so a flapping extension can always reconnect.
+  cap, so a flapping extension can always reconnect. Sockets that have not
+  completed hello count against a separate small pending pool (16, with the
+  existing 10s hello timeout), so unidentified connections can neither fill
+  the main cap nor accumulate unboundedly.
 
 ## Failure modes
 

@@ -104,8 +104,12 @@ export default defineBackground(() => {
   });
 
   const boot = () => {
-    void ensureOffscreen().then(syncStatus);
-    void core.pushSharedTabs(); // seed the badge count + hand the socket its tabs
+    // Offscreen doc first, then status + tab seed — a push before the doc
+    // exists is silently lost (harmless, hello re-sends tabs, but pointless).
+    void ensureOffscreen().then(() => {
+      syncStatus();
+      void core.pushSharedTabs(); // seed the badge count + hand the socket its tabs
+    });
   };
   chrome.runtime.onStartup.addListener(boot);
   chrome.runtime.onInstalled.addListener(boot);

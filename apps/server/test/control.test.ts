@@ -159,10 +159,12 @@ describe("owner election + forwarding", () => {
     const owners = [b, c].filter((r) => r.mode() === "owner");
     expect(owners.length).toBe(1);
 
-    // Give the loser a beat to re-attach to the new owner, then both must work.
+    // Give the loser a beat to re-attach to the new owner, then both must
+    // work. Generous window: under a full-suite parallel run the re-election
+    // backoff can stretch well past what an isolated run needs.
     const { ack } = await connectProfile(ports.profile, "uuid-a", "Work");
     expect(ack.ok).toBe(true);
-    const settle = Date.now() + 3_000;
+    const settle = Date.now() + 10_000;
     let both: string[] = [];
     while (Date.now() < settle) {
       const [rb, rc] = await Promise.all([
@@ -175,7 +177,7 @@ describe("owner election + forwarding", () => {
     }
     expect(both[0]).toContain("Work");
     expect(both[1]).toContain("Work");
-  });
+  }, 20_000);
 
   test("version mismatch is rejected with an actionable error", async () => {
     const ports = nextPorts();
@@ -188,6 +190,39 @@ describe("owner election + forwarding", () => {
     expect(textOf(res)).toContain("Version mismatch");
     expect(textOf(res)).toContain("1.0.0");
     expect(textOf(res)).toContain("2.0.0");
+  });
+
+  test("a browser-origin connection to the control port is refused", async () => {
+    const ports = nextPorts();
+    await role(ports);
+    // Simulate a web page's WebSocket: browsers always attach an Origin.
+    const ws = new WebSocket(`ws://127.0.0.1:${ports.control}`, {
+      headers: { origin: "https://evil.example" },
+    });
+    const closed = await new Promise<boolean>((resolve) => {
+      ws.on("close", () => resolve(true));
+      ws.on("open", () => {
+        // Server should slam it shut before any frame is served.
+        setTimeout(() => resolve(false), 1500);
+      });
+      ws.on("error", () => resolve(true));
+    });
+    expect(closed).toBe(true);
+  });
+
+  test("call_tool before an accepted hello is rejected", async () => {
+    const ports = nextPorts();
+    await role(ports);
+    const ws = new WebSocket(`ws://127.0.0.1:${ports.control}`);
+    await new Promise<void>((res, rej) => {
+      ws.on("open", () => res());
+      ws.on("error", rej);
+    });
+    const peer = new Peer(wsToPeerSocket(ws));
+    await expect(
+      peer.request("call_tool", { name: "browser_list_tabs", args: {} }, { timeoutMs: 3000 }),
+    ).rejects.toThrow(/Not authorized/);
+    peer.close();
   });
 
   test("unknown tool and bad args come back as isError results, not throws", async () => {

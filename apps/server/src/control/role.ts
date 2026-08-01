@@ -103,17 +103,32 @@ function tryStartOwner(
     wss.once("listening", () => {
       electing = false;
       void (async () => {
+        // Hoisted so the catch can tear down whatever was already created.
+        let registry: ConnectionRegistry | null = null;
+        let listeners: { close(): void } | null = null;
         try {
-          const registry = new ConnectionRegistry(opts.ports, opts.version);
+          registry = new ConnectionRegistry(opts.ports, opts.version);
           const queue = new TargetQueueManager();
           const ctx: ToolContext = { registry, queue };
-          const listeners = await startListeners(
-            registry,
-            opts.ports,
-            opts.host,
-          );
+          listeners = await startListeners(registry, opts.ports, opts.host);
+          const boundRegistry = registry;
+          const boundListeners = listeners;
 
-          wss.on("connection", (ws: WebSocket) => {
+          wss.on("connection", (ws: WebSocket, req: { headers: Record<string, unknown> }) => {
+            // A browser context always sends an Origin header; native
+            // monkbrowse processes never do. Web pages can open WebSockets to
+            // 127.0.0.1, and this port executes tool calls — so any Origin at
+            // all (https, null, chrome-extension, anything) is refused.
+            if (req.headers.origin != null) {
+              debugLog(
+                `[control] refused browser-origin connection (${String(req.headers.origin)})`,
+              );
+              ws.close();
+              return;
+            }
+            // call_tool is gated behind an accepted hello: an unidentified or
+            // version-rejected client must not be able to drive the browser.
+            let authed = false;
             const peer = new Peer(wsToPeerSocket(ws), {
               onRequest: async (type, payload) => {
                 if (type === FWD.hello) {
@@ -127,10 +142,14 @@ function tryStartOwner(
                         `Update both (e.g. clear the npx/bunx cache) so every session runs the same version.`,
                     };
                   }
+                  authed = true;
                   debugLog(`[control] forwarder pid ${hello.pid} connected`);
                   return { ok: true, version: opts.version };
                 }
                 if (type === FWD.callTool) {
+                  if (!authed) {
+                    throw new Error("Not authorized: complete fwd_hello first");
+                  }
                   const { name, args } = CallToolSchema.parse(payload);
                   return await runLocalTool(ctx, name, args);
                 }
@@ -150,17 +169,19 @@ function tryStartOwner(
               // http server when the test runner drives teardown; ws frees the
               // listening socket synchronously either way.
               wss.close();
-              registry.closeAll();
-              listeners.close();
+              boundRegistry.closeAll();
+              boundListeners.close();
             },
           });
         } catch (err) {
-          // Owner startup failed after winning the bind. Release the control
-          // port so someone (maybe us, next round) can win it cleanly —
-          // resolving null drops this process into the forwarder/retry path.
+          // Owner startup failed after winning the bind. Release everything
+          // that did come up so someone (maybe us, next round) can win it
+          // cleanly — resolving null drops us into the forwarder/retry path.
           debugLog(
             `[control] owner startup failed: ${err instanceof Error ? err.message : String(err)}`,
           );
+          listeners?.close();
+          registry?.closeAll();
           wss.close();
           resolve(null);
         }

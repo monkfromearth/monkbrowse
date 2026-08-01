@@ -49,8 +49,8 @@ Two message types in `packages/protocol`:
   result. Timeout: the tool's `messageTimeouts` entry + a 5s proxy margin.
   **Retry semantics**: the forwarder never auto-retries. If the link drops
   mid-call the outcome is genuinely unknown (the click may have landed), so
-  the error says exactly that and tells the AI to re-check page state before
-  retrying a mutation; reads can simply be re-run. No cross-promotion call
+  the error says exactly that and requires a state check (`browser_snapshot`
+  or equivalent) before any mutation is retried; reads can simply be re-run. No cross-promotion call
   dedup is attempted — an operation-id scheme isn't worth its weight while
   every tool is either a read or observable via `browser_snapshot`.
 

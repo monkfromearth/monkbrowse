@@ -12,6 +12,13 @@ export const FwdHelloSchema = z.object({
   pid: z.number(),
   /** The forwarder's package version; the owner rejects a mismatch. */
   version: z.string(),
+  /**
+   * Proof the forwarder is a same-user native process: the contents of the
+   * owner's token file (~/.monkbrowse/control-token, mode 0600). Web pages
+   * can open WebSockets to 127.0.0.1 but cannot read files; a wrong or
+   * missing token is rejected.
+   */
+  token: z.string(),
 });
 export type FwdHello = z.infer<typeof FwdHelloSchema>;
 

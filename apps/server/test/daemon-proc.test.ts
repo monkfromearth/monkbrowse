@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { type ChildProcess, spawn } from "node:child_process";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 /**
  * Real-process daemon test: two actual monkbrowse processes over stdio.
@@ -9,6 +12,9 @@ import { type ChildProcess, spawn } from "node:child_process";
 
 const BASE = 21600;
 const CONTROL = 21599;
+// The token file lives under $HOME — give the processes a scratch one so the
+// test never touches (or depends on) the real ~/.monkbrowse.
+const SCRATCH_HOME = mkdtempSync(join(tmpdir(), "monkbrowse-home-"));
 
 interface Proc {
   child: ChildProcess;
@@ -27,15 +33,17 @@ function start(): Proc {
     "bun",
     [
       new URL("../src/index.ts", import.meta.url).pathname,
-      "--base-port",
+      "--port",
       String(BASE),
-      "--ports",
-      "1",
       "--control-port",
       String(CONTROL),
     ],
     // cwd pinned to the package so the run doesn't depend on the runner's cwd
-    { stdio: ["pipe", "pipe", "pipe"], cwd: new URL("..", import.meta.url).pathname },
+    {
+      stdio: ["pipe", "pipe", "pipe"],
+      cwd: new URL("..", import.meta.url).pathname,
+      env: { ...process.env, HOME: SCRATCH_HOME },
+    },
   );
   const p: Proc = { child, stderr: "", stdout: "" };
   child.stderr!.on("data", (d) => {

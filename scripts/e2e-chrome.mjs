@@ -5,22 +5,27 @@
  *   bun scripts/e2e-chrome.mjs
  *
  * What it proves, end to end, with no mocks anywhere:
- *   1. Two `node dist/index.js` processes elect owner + forwarder.
- *   2. A disposable Chrome loads dist/chrome-mv3; we drive the REAL popup UI
- *      over the DevTools protocol: set the port, Save & reconnect, Share all.
- *   3. The extension's offscreen socket connects; MCP tool calls over real
- *      stdio work from BOTH sessions (list, navigate, get_text, screenshot).
+ *   1. A disposable Chrome loads dist/chrome-mv3 (to learn its unpacked id).
+ *   2. Two `node dist/index.js` processes (--allow-extension <id>) elect
+ *      owner + forwarder.
+ *   3. We drive the REAL popup UI over the DevTools protocol: Save &
+ *      reconnect, Share all. The offscreen socket connects to :9222; MCP tool
+ *      calls over real stdio work from BOTH sessions.
  *   4. Share All auto-shares a newly opened tab.
  *   5. SIGKILL the owner: the forwarder promotes, the extension reconnects,
  *      and the surviving session keeps driving the browser.
  *
- * Uses scratch ports (9319/9322+) so a live monkbrowse install is untouched.
+ * The extension dials the FIXED port 9222 (single-port model), so this e2e
+ * needs 9222 + 9219 free — it fails fast (rather than fighting) if a live
+ * monkbrowse install is running. The control token is written under a
+ * scratch $HOME, so your real ~/.monkbrowse is untouched.
  * Requires a Chrome for Testing / Chromium build (branded Chrome >=137
  * ignores --load-extension). Auto-detects a puppeteer-cached mac-arm64 CfT;
  * every other platform sets CHROME=/path/to/chromium explicitly.
  */
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -46,8 +51,24 @@ function findChrome() {
   process.exit(2);
 }
 const CHROME = findChrome();
-const CONTROL = 9319;
-const BASE = 9322;
+// The single-port model: these are baked into the extension bundle.
+const CONTROL = 9219;
+const PORT = 9222;
+// Keep the real ~/.monkbrowse (control token) out of the test's blast radius.
+const SCRATCH_HOME = mkdtempSync(join(tmpdir(), "monkbrowse-e2e-home-"));
+
+/** Fail fast if a live monkbrowse (or anything else) holds a needed port. */
+function assertPortFree(port) {
+  return new Promise((resolve) => {
+    const srv = createServer();
+    srv.once("error", () =>
+      fail(
+        `port ${port} is in use — stop the running monkbrowse (or other process) before the e2e`,
+      ),
+    );
+    srv.listen(port, "127.0.0.1", () => srv.close(resolve));
+  });
+}
 // Randomize the CDP port so a zombie Chrome from an aborted run can't be
 // mistaken for ours.
 const DEBUG_PORT = 9400 + Math.floor(Math.random() * 500);
@@ -83,11 +104,19 @@ async function until(cond, what, ms = 15000, step = 100) {
 }
 
 // ---------- MCP-over-stdio client ----------
-function startServer(name) {
+function startServer(name, extId) {
   const child = spawn(
     "node",
-    [BIN, "--base-port", String(BASE), "--ports", "3", "--control-port", String(CONTROL)],
-    { stdio: ["pipe", "pipe", "pipe"] },
+    [
+      BIN,
+      "--port",
+      String(PORT),
+      "--control-port",
+      String(CONTROL),
+      "--allow-extension",
+      extId,
+    ],
+    { stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, HOME: SCRATCH_HOME } },
   );
   const p = { child, name, stderr: "", buf: "", nextId: 10, pending: new Map() };
   child.stderr.on("data", (d) => (p.stderr += String(d)));
@@ -267,37 +296,36 @@ async function startChrome() {
 // ---------- the scenario ----------
 console.log("— monkbrowse full-stack e2e —\n");
 
-// 1. Election with real binaries
-const owner = startServer("A");
+await assertPortFree(PORT);
+await assertPortFree(CONTROL);
+
+// 1. Real Chrome first: the unpacked extension's id feeds the allow-list.
+const chrome = await startChrome();
+ok(`Chrome launched headless with extension ${chrome.extId}`);
+
+// 2. Election with real binaries, admitting the unpacked build
+const owner = startServer("A", chrome.extId);
 await until(() => owner.stderr.includes("ready as OWNER"), "server A = OWNER");
 ok("server A up as OWNER (real node dist bin)");
-const fwd = startServer("B");
+const fwd = startServer("B", chrome.extId);
 await until(() => fwd.stderr.includes("ready as FORWARDER"), "server B = FORWARDER");
 ok("server B up as FORWARDER");
 await owner.init();
 await fwd.init();
 
-// 2. Real Chrome with the real extension build
-const chrome = await startChrome();
-ok(`Chrome launched headless with extension ${chrome.extId}`);
-
-// 3. Drive the REAL popup: set port, save, share all
+// 3. Drive the REAL popup: no port to configure — Save & reconnect, share all
 const popup = await chrome.extensionPage("popup.html");
 await until(
-  () => popup.evaluate(`!!document.getElementById("port")`).catch(() => false),
+  () => popup.evaluate(`!!document.getElementById("save")`).catch(() => false),
   "popup DOM ready",
 );
-await popup.evaluate(`(() => {
-  const port = document.getElementById("port");
-  port.value = "${BASE}";
-  document.getElementById("save").click();
-})()`);
+await popup.evaluate(`document.getElementById("save").click()`);
 await until(
-  () => owner.stderr.includes("connected on :" + BASE),
+  () => owner.stderr.includes("connected as"),
   "extension hello on the owner",
   20000,
 );
-ok("popup Save & reconnect → offscreen socket → hello accepted by owner");
+ok("popup Save & reconnect → offscreen socket → hello accepted by owner (zero port config)");
 
 await popup.evaluate(`document.getElementById("shareAll").click()`);
 await sleep(500);

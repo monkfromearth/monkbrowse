@@ -10,7 +10,7 @@ export default defineConfig({
   manifest: {
     name: "Monkbrowse",
     description:
-      "Automate your logged-in Chrome from any MCP client — one profile per port, many tabs.",
+      "Automate your logged-in Chrome from any MCP client — every profile, many tabs, zero setup.",
     permissions: [
       "tabs",
       "scripting",
@@ -19,6 +19,11 @@ export default defineConfig({
       "alarms",
       "activeTab",
     ],
+    // Profile auto-naming reads the signed-in account's email. OPTIONAL on
+    // purpose: a new required permission disables existing installs on
+    // auto-update until re-approved. The popup requests it on a Save with an
+    // empty name; denied/absent just means the server assigns `chrome-N`.
+    optional_permissions: ["identity", "identity.email"],
     host_permissions: ["<all_urls>"],
     action: {
       default_title: "Monkbrowse",

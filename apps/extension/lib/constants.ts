@@ -1,8 +1,8 @@
-/** chrome.storage.local keys. */
+/** chrome.storage.local keys. (The pre-0.3 "wsPort" key is simply ignored.) */
 export const STORAGE = {
   profileId: "profileId",
-  port: "wsPort",
   label: "label",
+  slug: "slug",
 } as const;
 
 /** Internal message routing between the service worker, offscreen doc, and UI. */
@@ -26,6 +26,7 @@ export const KIND = {
   shareAll: "share-all", // UI -> bg: share/unshare every open tab at once
   activateTab: "activate-tab", // UI -> bg: focus a tab in Chrome (jump to it)
   settingsChanged: "settings-changed", // UI -> bg: options saved
+  assigned: "assigned", // offscreen -> bg: persist the server-assigned label/slug
 } as const;
 
 /** The built offscreen document URL (WXT emits entrypoints/offscreen -> offscreen.html). */

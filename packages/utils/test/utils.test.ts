@@ -4,6 +4,7 @@ import {
   backoffDelay,
   compositeTabId,
   parseCompositeTabId,
+  slugify,
   wait,
 } from "../src/index";
 
@@ -39,18 +40,34 @@ describe("backoffDelay", () => {
 });
 
 describe("composite tab ids", () => {
-  test("round-trips", () => {
-    expect(compositeTabId(9223, 5417)).toBe("9223:5417");
-    expect(parseCompositeTabId("9223:5417")).toEqual({
-      port: 9223,
+  test("round-trips a profileId + tab pair", () => {
+    const id = "3f2a9c1b-7e4d-4a2b-9c1b-3f2a9c1b7e4d";
+    expect(compositeTabId(id, 5417)).toBe(`${id}:5417`);
+    expect(parseCompositeTabId(`${id}:5417`)).toEqual({
+      profileId: id,
       tabId: 5417,
     });
   });
 
   test("rejects malformed", () => {
-    expect(parseCompositeTabId("9223")).toBeNull();
+    expect(parseCompositeTabId("uuid")).toBeNull();
     expect(parseCompositeTabId("a:b")).toBeNull();
-    expect(parseCompositeTabId("9223:")).toBeNull();
+    expect(parseCompositeTabId("uuid:")).toBeNull();
     expect(parseCompositeTabId("")).toBeNull();
+  });
+});
+
+describe("slugify", () => {
+  test("lowercases, keeps alphanumerics, collapses the rest to single dashes", () => {
+    expect(slugify("Work Laptop 💻")).toBe("work-laptop");
+    expect(slugify("  Deep -- Focus!! ")).toBe("deep-focus");
+    expect(slugify("chrome-2")).toBe("chrome-2");
+    expect(slugify("sameer.khan")).toBe("sameer-khan");
+  });
+
+  test("symbols-only input yields the empty string", () => {
+    expect(slugify("💻💻")).toBe("");
+    expect(slugify("   ")).toBe("");
+    expect(slugify("")).toBe("");
   });
 });

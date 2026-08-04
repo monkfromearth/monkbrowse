@@ -3,8 +3,11 @@ import { describe, expect, test } from "bun:test";
 import {
   ALL_TOOLS,
   ClickTool,
+  HelloAckSchema,
+  HelloProbeSchema,
   HelloSchema,
   NavigateTool,
+  PROTOCOL_VERSION,
   messageTimeouts,
   retryableMessages,
   socketMessages,
@@ -20,10 +23,14 @@ describe("tool schemas", () => {
       ClickTool.arguments.parse({
         ref: "e1",
         element: "Sign in",
-        profile: 9223,
+        profile: "work-laptop",
         tab: 2,
       }),
-    ).toMatchObject({ profile: 9223, tab: 2 });
+    ).toMatchObject({ profile: "work-laptop", tab: 2 });
+    // Ports are gone: a numeric profile is a schema error, not a silent miss.
+    expect(() =>
+      ClickTool.arguments.parse({ ref: "e1", element: "x", profile: 9223 }),
+    ).toThrow();
     expect(() => ClickTool.arguments.parse({ element: "x" })).toThrow();
   });
 
@@ -92,15 +99,65 @@ describe("timeouts + retry policy", () => {
 });
 
 describe("handshake", () => {
-  test("hello requires profileId, label, extVersion, tabs", () => {
+  test("hello requires protocol, profileId, label, extVersion, tabs", () => {
     expect(
       HelloSchema.parse({
+        protocol: PROTOCOL_VERSION,
         profileId: "uuid",
         label: "Work",
-        extVersion: "0.2.0",
+        extVersion: "0.3.0",
         tabs: [],
       }),
-    ).toMatchObject({ profileId: "uuid" });
+    ).toMatchObject({ profileId: "uuid", protocol: PROTOCOL_VERSION });
     expect(() => HelloSchema.parse({ profileId: "uuid" })).toThrow();
+  });
+});
+
+describe("migration fixtures (0.2 <-> 0.3)", () => {
+  // A hello exactly as the 0.2 extension sent it: no `protocol`, no `slug`.
+  const legacyHello = {
+    profileId: "uuid",
+    label: "Work",
+    extVersion: "0.2.1",
+    tabs: [],
+  };
+
+  test("a 0.2 hello fails the strict schema but passes the lenient probe", () => {
+    expect(() => HelloSchema.parse(legacyHello)).toThrow();
+    const probe = HelloProbeSchema.parse(legacyHello);
+    // No protocol field -> the server can detect legacy and reject politely.
+    expect(probe.protocol).toBeUndefined();
+  });
+
+  test("a wrong protocol number is detected by the probe, not best-efforted", () => {
+    const probe = HelloProbeSchema.parse({ ...legacyHello, protocol: 99 });
+    expect(probe.protocol).toBe(99);
+    expect(probe.protocol).not.toBe(PROTOCOL_VERSION);
+  });
+
+  // An ack exactly as the 0.2 server sent it: assignedPort, no protocol.
+  const legacyAck = { ok: true, assignedPort: 9222, serverVersion: "0.2.1" };
+
+  test("a 0.2 ack fails the 0.3 ack schema (extension surfaces 'update the server')", () => {
+    expect(HelloAckSchema.safeParse(legacyAck).success).toBe(false);
+    // The recognizable legacy marker the extension keys its message on:
+    expect("assignedPort" in legacyAck).toBe(true);
+  });
+
+  test("a 0.3 rejection ack still parses under the 0.2 ack shape", () => {
+    // What the 0.3 server sends a legacy extension: ok:false + reason, plus
+    // the assignedPort field the 0.2 schema requires (extra fields ignored).
+    const rejection = {
+      ok: false,
+      protocol: PROTOCOL_VERSION,
+      serverVersion: "0.3.0",
+      reason: "update the extension",
+      assignedPort: 0,
+    };
+    // 0.3 parser accepts it...
+    expect(HelloAckSchema.parse(rejection)).toMatchObject({ ok: false });
+    // ...and it has every field the 0.2 parser required.
+    expect(typeof rejection.assignedPort).toBe("number");
+    expect(typeof rejection.serverVersion).toBe("string");
   });
 });

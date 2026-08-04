@@ -4,7 +4,6 @@ import { KIND, TO } from "../../lib/constants";
 import { getIdentity, saveSettings } from "../../lib/identity";
 import type { PopupTab } from "../../lib/tabs";
 
-const portInput = document.getElementById("port") as HTMLInputElement;
 const labelInput = document.getElementById("label") as HTMLInputElement;
 const stat = document.getElementById("stat")!;
 const statText = document.getElementById("statText")!;
@@ -56,22 +55,21 @@ function hostOf(url: string): string {
   }
 }
 
-function displayLabel(port: number, label: string): string {
-  return label.trim() || `Chrome (${port})`;
-}
-
 async function refreshStatus(): Promise<void> {
-  const [{ port, label }, state] = await Promise.all([
+  const [{ label }, state] = await Promise.all([
     getIdentity(),
     bg(KIND.getState) as Promise<
-      { connected: boolean; lastError?: string | null } | undefined
+      | { connected: boolean; label?: string; lastError?: string | null }
+      | undefined
     >,
   ]);
   connected = Boolean(state?.connected);
   lastError = state?.lastError ?? null;
   stat.classList.toggle("live", connected);
   statText.textContent = connected ? "Connected" : "Offline";
-  connSummary.textContent = `${connected ? "Connected" : "Offline"} · ${displayLabel(port, label)} · port ${port}`;
+  // Prefer the label the server acked (it may have assigned one).
+  const shown = (state?.label || label).trim() || "This Chrome";
+  connSummary.textContent = `${connected ? "Connected" : "Offline"} · ${shown}`;
   updateContext();
 }
 
@@ -487,13 +485,12 @@ shareAllBtn.addEventListener("click", async () => {
 });
 
 async function load(): Promise<void> {
-  const [{ port, label }, stored] = await Promise.all([
+  const [{ label }, stored] = await Promise.all([
     getIdentity(),
     chrome.storage.local.get([TIP_KEY, THEME_KEY]),
   ]);
   applyTheme(String(stored[THEME_KEY] ?? "system")); // apply theme ASAP
   tipSeen = Boolean(stored[TIP_KEY]);
-  portInput.value = String(port);
   labelInput.value = label;
   await Promise.all([refreshStatus(), loadTabs()]);
   search.focus(); // land in the search box so you can filter immediately
@@ -502,12 +499,15 @@ async function load(): Promise<void> {
 }
 
 document.getElementById("save")!.addEventListener("click", async () => {
-  const port = Number(portInput.value);
-  if (!Number.isInteger(port) || port < 1 || port > 65535) {
-    portInput.focus();
-    return;
+  if (!labelInput.value.trim()) {
+    // Empty name = "auto-name me": ask for the optional identity permission
+    // (this click is the required user gesture). Denied is fine — the server
+    // assigns a unique chrome-N instead.
+    await chrome.permissions
+      .request({ permissions: ["identity", "identity.email"] })
+      .catch(() => false);
   }
-  await saveSettings(port, labelInput.value);
+  await saveSettings(labelInput.value);
   await chrome.runtime.sendMessage({ to: TO.bg, kind: KIND.settingsChanged });
   saved.classList.add("show");
   for (const delay of [400, 900, 1600]) setTimeout(refreshStatus, delay);

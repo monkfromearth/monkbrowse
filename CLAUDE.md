@@ -6,14 +6,12 @@ This is a **turborepo + Bun + TypeScript monorepo** containing both halves plus 
 
 ## The core idea
 
-One MCP server. Each Chrome **profile** runs the extension and connects on its **own port** (9222, 9223, …). Tabs within a profile are addressed by **tab id**. So a tool target is `{ profile, tabId }` — `profile` = a port (or profileId), `tabId` = a tab. The server holds a **registry of connections**, so a second profile never evicts the first (the fatal flaw of v1 and every single-socket clone).
+One MCP server, one extension port. Every Chrome **profile**'s extension connects to **:9222**; identity is the **profileId** it announces in its hello, and the AI addresses profiles by **name/slug** (`work-laptop`) with profileId as the escape hatch. So a tool target is `{ profile, tab }` — `profile` = a slug or profileId, `tab` = a tab number. The server keys a **registry** on profileId, so a second profile never evicts the first (the fatal flaw of v1 and every single-socket clone) and nothing is ever "port in use". Multiple AI sessions share one browser via owner election on **:9219** (first process owns; the rest forward tool calls to it, authenticated by a token file).
 
 ```
-                      ┌──── MCP server (one process) ────┐
- AI app ──stdio/MCP──▶│  registry: Map<port, profile>    │
-                      │  WSS :9222 ─▶ extension (Work)    ├─▶ tabs
-                      │  WSS :9223 ─▶ extension (Personal)├─▶ tabs
-                      └──────────────────────────────────┘
+ AI session ──stdio──▶ owner ◀──:9219── forwarder ◀──stdio── AI session
+                         │  registry: Map<profileId, profile>
+                         └── ws :9222 ◀── every extension, every profile ─▶ tabs
 ```
 
 ## Start here
@@ -29,13 +27,13 @@ One MCP server. Each Chrome **profile** runs the extension and connects on its *
 
 ```
 apps/
-  server/      # MCP server: stdio ↔ AI, one WebSocket listener per profile port
+  server/      # MCP server: stdio ↔ AI, the :9222 extension listener + :9219 control port
   extension/   # MV3 (WXT): offscreen doc owns the socket, SW executes Chrome APIs
 packages/
   protocol/    # zod: AI-facing tool schemas + the server↔extension wire messages
   messaging/   # transport-agnostic request/response Peer (no ws, no chrome, no node)
-  config/      # port range, names, error strings
-  utils/       # wait, backoff, composite-id helpers
+  config/      # ports, names, caps, error strings
+  utils/       # wait, backoff, slugify, composite-id helpers
 turbo.json · package.json (bun workspaces + catalog) · tsconfig.base.json
 ```
 

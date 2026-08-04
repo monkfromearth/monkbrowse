@@ -6,9 +6,10 @@ import { backoffDelay } from "@monkbrowse/utils";
 import { KIND, TO } from "../../lib/constants";
 
 /**
- * Owns the single WebSocket to this profile's server port. Lives in an offscreen
- * document so the socket survives service-worker suspension. All Chrome API work
- * is delegated back to the service worker via runtime messages.
+ * Owns the single WebSocket to the server's extension port (shared by every
+ * profile; identity is the profileId in the hello). Lives in an offscreen
+ * document so the socket survives service-worker suspension. All Chrome API
+ * work is delegated back to the service worker via runtime messages.
  */
 
 let peer: Peer | null = null;
@@ -90,12 +91,9 @@ async function connect(): Promise<void> {
   ws = null;
   peer = null;
 
-  let info: { hello: Hello; assignedPort: number };
+  let info: { hello: Hello };
   try {
-    info = (await bgSend(KIND.helloInfo)) as {
-      hello: Hello;
-      assignedPort: number;
-    };
+    info = (await bgSend(KIND.helloInfo)) as { hello: Hello };
   } catch (err) {
     // Can't even reach the service worker for connection info — still a
     // failure the popup should be able to explain.
@@ -106,7 +104,9 @@ async function connect(): Promise<void> {
   }
   if (gen !== generation) return; // superseded while awaiting
 
-  const socket = new WebSocket(`ws://${mcpConfig.host}:${info.assignedPort}`);
+  const socket = new WebSocket(
+    `ws://${mcpConfig.host}:${mcpConfig.extensionPort}`,
+  );
   ws = socket;
   const p = new Peer(
     browserSocket(socket),
@@ -130,18 +130,35 @@ async function connect(): Promise<void> {
         return;
       }
       try {
-        const ack = HelloAckSchema.parse(
-          await p.request("hello", info.hello, { timeoutMs: 10_000 }),
-        );
+        const raw = await p.request("hello", info.hello, { timeoutMs: 10_000 });
+        const parsed = HelloAckSchema.safeParse(raw);
+        if (!parsed.success) {
+          // A pre-0.3 server acks with `assignedPort` and no `protocol` —
+          // recognizably legacy, so say the actual fix instead of a shape error.
+          const legacy =
+            typeof raw === "object" && raw !== null && "assignedPort" in raw;
+          throw new Error(
+            legacy
+              ? "This extension needs a monkbrowse server 0.3+. Update the server (npx monkbrowse@latest), then reconnect."
+              : "Unrecognized hello ack from the server.",
+          );
+        }
+        const ack = parsed.data;
         if (ack.ok) {
           attempt = 0;
           reportStatus(true);
+          // Persist the server's label/slug so addressing survives owner
+          // restarts. Best-effort: the next ack re-delivers it.
+          void bgSend(KIND.assigned, {
+            label: ack.assignedLabel,
+            slug: ack.assignedSlug,
+          }).catch(() => {});
         } else {
-          // Rejected (usually a port conflict with another profile/install).
-          // Surface the reason and keep retrying, but only at the backoff cap —
-          // the conflict may clear (e.g. the rival extension is removed).
+          // Rejected (protocol mismatch, profile cap). Surface the reason and
+          // keep retrying, but only at the backoff cap — the condition may
+          // clear (e.g. the extension gets updated, a profile disconnects).
           console.error("[offscreen] hello rejected:", ack.reason);
-          lastError = ack.reason ?? "Connection rejected by the server.";
+          lastError = ack.reason;
           attempt = Math.max(attempt, ATTEMPT_AT_BACKOFF_CAP); // jump straight to the slow retries
           reportStatus(false);
           socket.close(); // onClose schedules the retry

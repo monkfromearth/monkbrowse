@@ -192,7 +192,6 @@
       .set-sum b { color: var(--text); font-weight: 600; }
       .fields { display: flex; gap: 9px; }
       .field { display: flex; flex-direction: column; gap: 5px; }
-      .field.port { width: 84px; flex: none; }
       .field.grow { flex: 1; }
       label { font-size: 11px; font-weight: 600; color: var(--muted); }
       input.txt { font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 8px 9px; width: 100%; }
@@ -294,10 +293,6 @@
         <p class="section-h">Connection</p>
         <p class="set-sum" id="connSummary"></p>
         <div class="fields">
-          <div class="field port">
-            <label for="port">Port</label>
-            <input id="port" class="txt" type="number" min="1" max="65535" inputmode="numeric" />
-          </div>
           <div class="field grow">
             <label for="label">Name (optional)</label>
             <input id="label" class="txt" type="text" placeholder="Work, Personal…" />
@@ -305,7 +300,7 @@
         </div>
         <button id="save" class="save">Save &amp; reconnect</button>
         <div id="saved" class="saved">Reconnecting…</div>
-        <p class="conn-note">One port per Chrome profile (9222, 9223…). The extension connects on its own; only change this to run a second profile. <a data-doc="/guide/connection">Learn more →</a></p>
+        <p class="conn-note">The extension connects on its own — every Chrome profile shares one server. The name is how the AI addresses this profile; leave it blank to auto-name. <a data-doc="/guide/connection">Learn more →</a></p>
       </div>
     </section>
 
@@ -325,7 +320,7 @@
         </button>
         <button class="linkrow" type="button" data-doc="/guide/connection">
           <span class="lr-ico"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M5 4h9a2 2 0 012 2v14H7a2 2 0 01-2-2V4z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M8 8h6M8 11h6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></span>
-          <span class="lr-main"><span class="lr-title">Connections &amp; profiles</span><span class="lr-sub">Ports, names, multiple profiles</span></span>
+          <span class="lr-main"><span class="lr-title">Connections &amp; profiles</span><span class="lr-sub">Names, multiple profiles, troubleshooting</span></span>
           <span class="lr-arrow"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M6 3h7v7M13 3L4 12" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
         </button>
         <button class="linkrow" type="button" data-doc="/guide/use-cases">

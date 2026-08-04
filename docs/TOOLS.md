@@ -6,7 +6,7 @@ The MCP tools monkbrowse exposes. Source of truth: `packages/protocol/src/tools.
 
 Most tools accept two optional arguments:
 
-- **`profile`** — which Chrome profile: a **port** number (`9222`), its **label**, or its **profileId**. Omit it to use the **focused profile** (the only connected one, or the most recently used).
+- **`profile`** — which Chrome profile, as a string: its **slug** (the name derived from its label, e.g. `work-laptop` — shown by `browser_list_tabs` as `Label — profile "slug" (id-prefix)`), a **unique prefix** of it (`work`), or its **profileId** (or a unique prefix of that). Omit it to use the **focused profile** (the only connected one, or the most recently used). An ambiguous value returns an error listing the candidates.
 - **`tab`** — which tab, as the **simple number** shown in the monkbrowse popup and `browser_list_tabs` (`1`, `2`, `3`…). Omit it to use that profile's **active tab**.
 
 These are the same numbers the user sees in the extension popup, so a user can say "on tab 2, …" and the AI passes `{ tab: 2 }`. Run `browser_list_tabs` any time to see the current numbering.
@@ -70,11 +70,11 @@ Element-targeting tools take an `element` (human description) and a `ref` (from 
 // See everything, everywhere
 { "name": "browser_list_tabs", "arguments": {} }
 
-// Drive a specific profile by port
-{ "name": "browser_navigate", "arguments": { "profile": 9223, "url": "https://news.ycombinator.com" } }
+// Drive a specific profile by its slug
+{ "name": "browser_navigate", "arguments": { "profile": "work-laptop", "url": "https://news.ycombinator.com" } }
 
 // Read a specific tab
-{ "name": "browser_snapshot", "arguments": { "profile": 9222, "tab": 2 } }
+{ "name": "browser_snapshot", "arguments": { "profile": "personal", "tab": 2 } }
 
 // Act on the focused profile's active tab (no targeting needed)
 { "name": "browser_type", "arguments": { "element": "Search box", "ref": "e8", "text": "monkbrowse", "submit": true } }

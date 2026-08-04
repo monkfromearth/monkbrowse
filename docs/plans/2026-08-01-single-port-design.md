@@ -1,6 +1,6 @@
 # Single port: profiles are names, not ports
 
-**Status:** proposed (design review) · **Date:** 2026-08-01
+**Status:** implemented (this branch) · **Date:** 2026-08-01
 **Builds on:** [2026-07-31-shared-daemon-design.md](2026-07-31-shared-daemon-design.md) (implemented)
 
 ## Why ports existed, and why they can go

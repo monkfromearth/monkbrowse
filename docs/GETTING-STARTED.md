@@ -20,17 +20,19 @@ The server is on npm, so your client just runs it — nothing to download or bui
 }
 ```
 
-One-click buttons and the exact spot each client keeps this are on the **[Install page](https://monkfromearth.github.io/monkbrowse/guide/install)**. Options (rarely needed): `--base-port <n>` (default `9222`) and `--ports <count>` (default `20`) set the profile port range.
+One-click buttons and the exact spot each client keeps this are on the **[Install page](https://monkfromearth.github.io/monkbrowse/guide/install)**. Options (rarely needed): `--control-port <n>` (default `9219`) moves the session control port, and `--allow-extension <id...>` allow-lists extra extension ids (needed for unpacked/dev builds — see below). `--port <n>` exists for tests only: the extension always dials `127.0.0.1:9222`, so moving the server's port without rebuilding the extension just breaks the connection.
 
 ## 2. Install the extension in your first profile
 
 Install monkbrowse from the **[Chrome Web Store](https://chromewebstore.google.com/detail/monkbrowse/ilkfoegakbcdibloiddkcbnpgjkgjgmd)** (one click, auto-updates). Then:
 
 1. Click the **monkbrowse** toolbar icon — the popup opens.
-2. Set a **Port** (e.g. `9222`) and a **Label** (e.g. `Work`), then **Connect**.
+2. That's it — the extension connects to the local server (`127.0.0.1:9222`) on its own; there is nothing to configure. Optionally set a **Name** (e.g. `Work`) in Settings; the AI addresses the profile by the slug derived from it (`work`). No name set → one is derived from the profile's signed-in account, or the server assigns `chrome-1`, `chrome-2`, ….
 3. The status reads **Connected** once it reaches a running server.
 
 > Each Chrome profile is its own world, so install the extension in each profile you want the AI to reach.
+
+> **Running an unpacked/dev build?** The server only accepts allow-listed extension ids (the Web Store id by default). Unpacked builds get a path-derived id, so start the server with `--allow-extension <your-id>` (the id shown on `chrome://extensions`).
 
 > **A server must be running for it to connect.** The extension alone connects
 > to nothing. Your MCP client starts the server when it launches — but to check
@@ -44,17 +46,17 @@ If you cloned the repo, run the doctor — a bare server that just prints who co
 bun run doctor
 ```
 
-Load the extension (or click Connect), and you should see:
+Load the extension, and you should see:
 
 ```
   [time] connected profiles:
-      ✓ Work  ·  port 9222  ·  12 tabs
+      ✓ Work  ·  profile "work"  ·  12 tabs
 ```
 
 If you see that, the browser half works — any remaining issue is on the MCP
 side (server not launched by your client, or a tool call). If you *don't*, open
 the extension's **offscreen** console (Step "Troubleshooting" below) to see why.
-Stop the doctor with Ctrl-C before starting your MCP client (one server per port).
+Stop the doctor with Ctrl-C before starting your MCP client.
 
 Then, with your MCP client running, ask your AI to run `browser_list_tabs`.
 
@@ -66,32 +68,33 @@ So the flow is: **share a tab → it gets a number → tell your AI "on tab 2, �
 
 ## 4. Add more profiles
 
-Chrome runs each profile as its own world, so the extension is loaded per profile:
+Chrome runs each profile as its own world, so the extension is installed per profile:
 
 1. Switch to another Chrome profile (or create one).
-2. Load the **same** unpacked extension there (`chrome://extensions` → Load unpacked).
-3. Open its Settings and give it a **different port** (e.g. `9223`) and label (e.g. `Personal`).
+2. Install the **same** extension there (Web Store — or Load unpacked for a dev build).
+3. Optionally give it a **Name** in Settings (e.g. `Personal`). It connects to the same server on its own.
 
-The single server now sees both. `browser_list_tabs` aggregates every profile, with each tab shown as a **simple number** (1, 2, 3…) — the same number in that profile's popup. Address a tab as `{ profile, tab }`; address a profile by port or label, or omit `profile` to use the focused one.
+The single server now sees both — every profile shares port `9222`, and each is identified by its own `profileId` (a stable uuid the extension announces). `browser_list_tabs` aggregates every profile, with each tab shown as a **simple number** (1, 2, 3…) — the same number in that profile's popup. Address a tab as `{ profile, tab }`; address a profile by its slug (`personal`), a unique prefix, or its profileId — or omit `profile` to use the focused one.
 
-> Two profiles must not share a port. If they do, the second to connect is rejected with a message telling you to change its port — the first is never kicked off.
+> Profiles never conflict: a reconnecting profile only ever replaces its own old socket, and a new profile never kicks another off (up to 32 at once).
 
 ## 5. Verify it works
 
 Ask the AI (or use the MCP Inspector: `bun run --cwd apps/server inspector`):
 
-- `browser_list_tabs` → tabs from every connected profile
-- `browser_navigate { profile: 9222, url: "https://example.com" }` → drives that profile
-- `browser_snapshot { profile: 9223 }` → reads the other profile's active tab
+- `browser_list_tabs` → tabs from every connected profile, each shown as `Label — profile "slug" (id-prefix)`
+- `browser_navigate { profile: "work", url: "https://example.com" }` → drives that profile
+- `browser_snapshot { profile: "personal" }` → reads the other profile's active tab
 
 ## Troubleshooting
 
 | Symptom | Cause / fix |
 |---|---|
-| "No browser profile is connected" | The extension isn't connected. Open its popup — the status dot should be green **Connected**; if not, check your MCP client is running or that the port matches the server range. |
-| "Port 9222 is already in use by profile …" | Two profiles picked the same port. Change one in its Settings. |
+| "No browser profile is connected" | The extension isn't connected. Open its popup — the status dot should be green **Connected**; if not, check your MCP client is running (it launches the server). |
+| Unpacked build never connects | The server only accepts allow-listed extension ids, and unpacked ids are path-derived. Start it with `--allow-extension <your-id>`. |
+| Popup says "update the extension" / "update the server" | Version mismatch across the wire (`protocol` check). Update the named side — `npx monkbrowse@latest` for the server, Web Store auto-update (or rebuild) for the extension. |
 | Tool hangs then times out | The target tab is a `chrome://` / Web Store page (Chrome blocks scripting there), or the service worker was asleep — retry; it reconnects. |
-| Badge flips on/off | Normal MV3 service-worker cycling; the offscreen socket + alarm reconnect keep it alive. Persistent flapping → check the server is running on that port. |
+| Badge flips on/off | Normal MV3 service-worker cycling; the offscreen socket + alarm reconnect keep it alive. Persistent flapping → check a server is running. |
 | Snapshot looks sparse | The accessibility walker surfaces interactive/structural elements; very custom widgets may under-report. Capture a fresh snapshot before acting on a `ref`. |
 
 ## What's where

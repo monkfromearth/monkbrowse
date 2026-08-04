@@ -151,6 +151,16 @@ Good phrases:
 - `i think there's a code-judo move here that makes this much simpler. can we reframe this so these branches disappear?`
 - `this refactor moves complexity around, but doesn't really delete it. is there a way to make the model itself simpler?`
 
+## Verifying a Restructure
+
+The skill's whole premise is "simpler without impacting behavior" — so behavior preservation must be proven, not asserted.
+
+- Before proposing, read enough of the surrounding code to know what the current behavior actually is (including error paths and teardown order), not just what the diff shows.
+- Report findings to the author BEFORE applying fixes, unless they explicitly asked for review-and-fix in one pass.
+- After applying any restructure: run the project's full typecheck and test suite fresh (no cache), and its end-to-end/integration harness if one exists. A refactor that only passed cached or partial checks is unverified.
+- If the change touched behavior the tests don't pin, say so explicitly and either add the pin or flag the gap — never let "tests pass" imply coverage that isn't there.
+- Re-review the result once (self or a second reviewer pass): a code-judo move can introduce its own regression, and the second look is cheap compared to shipping it.
+
 ## Output Expectations
 
 Prioritize findings in this order:

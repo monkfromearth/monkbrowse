@@ -1,0 +1,350 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>monkbrowse — multi-session flow</title>
+</head>
+<body>
+<style>
+  :root {
+    --bg: #f6f7f8;
+    --card: #ffffff;
+    --ink: #1b1f24;
+    --muted: #5c6570;
+    --line: #d5dade;
+    --wire: #b9c0c6;
+    --green: #16a34a;
+    --green-soft: rgba(22, 163, 74, 0.12);
+    --amber: #d97706;
+    --dead: #aab2b9;
+    --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
+    --sans: system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #14181c;
+      --card: #1c2126;
+      --ink: #e6e9ec;
+      --muted: #8b949e;
+      --line: #2e353c;
+      --wire: #3a424a;
+      --green: #2fbf62;
+      --green-soft: rgba(47, 191, 98, 0.16);
+      --amber: #e8930c;
+      --dead: #4c545c;
+    }
+  }
+  :root[data-theme="light"] {
+    --bg: #f6f7f8; --card: #fff; --ink: #1b1f24; --muted: #5c6570;
+    --line: #d5dade; --wire: #b9c0c6; --green: #16a34a;
+    --green-soft: rgba(22,163,74,.12); --amber: #d97706; --dead: #aab2b9;
+  }
+  :root[data-theme="dark"] {
+    --bg: #14181c; --card: #1c2126; --ink: #e6e9ec; --muted: #8b949e;
+    --line: #2e353c; --wire: #3a424a; --green: #2fbf62;
+    --green-soft: rgba(47,191,98,.16); --amber: #e8930c; --dead: #4c545c;
+  }
+
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font-family: var(--sans); line-height: 1.5;
+  }
+  .wrap { max-width: 980px; margin: 0 auto; padding: 40px 20px 64px; }
+
+  header h1 {
+    font-family: var(--mono); font-size: 20px; margin: 0 0 4px;
+    letter-spacing: -0.01em;
+  }
+  header p { margin: 0; color: var(--muted); font-size: 14px; max-width: 62ch; }
+
+  .controls { display: flex; gap: 10px; margin: 22px 0 18px; flex-wrap: wrap; }
+  button {
+    font-family: var(--mono); font-size: 13px; padding: 8px 14px;
+    border-radius: 6px; border: 1px solid var(--line);
+    background: var(--card); color: var(--ink); cursor: pointer;
+  }
+  button:hover { border-color: var(--green); }
+  button:focus-visible { outline: 2px solid var(--green); outline-offset: 2px; }
+  button[disabled] { opacity: 0.45; cursor: default; }
+  button.primary { background: var(--green); border-color: var(--green); color: #fff; }
+
+  .stage { position: relative; }
+  svg.wires { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+  .cols {
+    position: relative; display: grid;
+    grid-template-columns: 1fr 0.72fr 1fr; gap: 12px 56px;
+  }
+  .col h2 {
+    font-family: var(--mono); font-size: 11px; font-weight: 600;
+    text-transform: uppercase; letter-spacing: 0.09em;
+    color: var(--muted); margin: 0 0 10px;
+  }
+  .col { display: flex; flex-direction: column; }
+  .col .stackgap { display: flex; flex-direction: column; gap: 14px; }
+
+  .card {
+    background: var(--card); border: 1px solid var(--line); border-radius: 8px;
+    padding: 12px 14px; position: relative; transition: opacity 0.4s, border-color 0.3s;
+  }
+  .card .name { font-family: var(--mono); font-size: 13px; font-weight: 600; }
+  .card .sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+
+  .chip {
+    display: inline-block; font-family: var(--mono); font-size: 10px;
+    font-weight: 700; letter-spacing: 0.08em; padding: 2px 8px;
+    border-radius: 999px; margin-top: 8px;
+    background: var(--green-soft); color: var(--green);
+    border: 1px solid transparent; transition: all 0.3s;
+  }
+  .chip.fwd { background: transparent; color: var(--muted); border-color: var(--line); }
+  .chip.promoting { background: transparent; color: var(--amber); border-color: var(--amber); }
+  .chip.dead { background: transparent; color: var(--dead); border-color: var(--line); text-decoration: line-through; }
+
+  .card.dead { opacity: 0.45; border-style: dashed; }
+
+  .port {
+    font-family: var(--mono); font-size: 12px; font-variant-numeric: tabular-nums;
+    background: var(--card); border: 1px solid var(--line); border-radius: 6px;
+    padding: 7px 12px; display: flex; justify-content: space-between; gap: 8px;
+    align-items: baseline; transition: border-color 0.3s;
+  }
+  .port .tag { font-size: 10px; color: var(--muted); letter-spacing: 0.06em; }
+  .port.lit { border-color: var(--green); }
+
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--green);
+    position: absolute; top: 14px; right: 12px; transition: background 0.3s; }
+  .dot.off { background: var(--dead); }
+
+  .log {
+    margin-top: 26px; font-family: var(--mono); font-size: 12.5px;
+    background: var(--card); border: 1px solid var(--line); border-radius: 8px;
+    padding: 12px 16px; min-height: 44px; color: var(--muted);
+    white-space: pre-wrap;
+  }
+  .log b { color: var(--ink); font-weight: 600; }
+
+  footer { margin-top: 22px; font-size: 12.5px; color: var(--muted); max-width: 68ch; }
+  footer code { font-family: var(--mono); font-size: 11.5px; }
+
+  @media (max-width: 720px) {
+    .cols { grid-template-columns: 1fr; gap: 20px; }
+    svg.wires { display: none; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .pulse { display: none !important; }
+    .card, .chip, .port { transition: none; }
+  }
+</style>
+
+<div class="wrap">
+  <header>
+    <h1>monkbrowse · one owner, one port, everyone rides along</h1>
+    <p>Every Claude Code window spawns its own <code>monkbrowse</code>. The first
+    to grab the control port becomes the <b>owner</b>; the rest forward their
+    tool calls to it. Every Chrome profile's extension dials the same port
+    (:9222) — a profile is identified by its <code>profileId</code> and
+    addressed by its <b>slug</b> (<code>work</code>, <code>personal</code>),
+    not by a port. Zero configuration. <em>(v0.3 single-port design)</em></p>
+  </header>
+
+  <div class="controls">
+    <button class="primary" id="btnCall">▶ Run a tool call from window #3</button>
+    <button id="btnKill">✕ Kill the owner</button>
+    <button id="btnReset" disabled>↺ Reset</button>
+  </div>
+
+  <div class="stage">
+    <svg class="wires" id="wires" aria-hidden="true"></svg>
+    <div class="cols">
+      <div class="col">
+        <h2>Claude Code windows</h2>
+        <div class="stackgap">
+          <div class="card" id="s1">
+            <span class="dot" id="d1"></span>
+            <div class="name">Claude Code #1</div>
+            <div class="sub">monkbrowse · pid 51616</div>
+            <span class="chip" id="r1">OWNER</span>
+          </div>
+          <div class="card" id="s2">
+            <span class="dot" id="d2"></span>
+            <div class="name">Claude Code #2</div>
+            <div class="sub">monkbrowse · pid 54595</div>
+            <span class="chip fwd" id="r2">FORWARDER</span>
+          </div>
+          <div class="card" id="s3">
+            <span class="dot" id="d3"></span>
+            <div class="name">Claude Code #3</div>
+            <div class="sub">monkbrowse · pid 61044</div>
+            <span class="chip fwd" id="r3">FORWARDER</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="col">
+        <h2>Ports · 127.0.0.1</h2>
+        <div class="stackgap">
+          <div class="port" id="p9219"><span>:9219</span><span class="tag">CONTROL · sessions</span></div>
+          <div class="port" id="p9222"><span>:9222</span><span class="tag">EXTENSIONS · all profiles</span></div>
+        </div>
+      </div>
+
+      <div class="col">
+        <h2>Chrome profiles</h2>
+        <div class="stackgap">
+          <div class="card" id="c1">
+            <span class="dot"></span>
+            <div class="name">Work <span style="opacity:.55;font-weight:400">· slug <b>work</b></span></div>
+            <div class="sub">profileId 3f9a… · 3 tabs shared</div>
+          </div>
+          <div class="card" id="c2">
+            <span class="dot"></span>
+            <div class="name">Personal <span style="opacity:.55;font-weight:400">· slug <b>personal</b></span></div>
+            <div class="sub">profileId b7c1… · badge “All”</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="log" id="log" role="status" aria-live="polite" aria-atomic="true"><b>Idle.</b> The owner holds both ports. All profiles share :9222; windows #2 and #3 forward via :9219.</div>
+
+  <footer>
+    The only rule that stays yours: run the same monkbrowse version in every
+    window. No ports to pick, no settings in the popup beyond a friendly label —
+    election, forwarding, promotion, and profile identity are all automatic.
+  </footer>
+</div>
+
+<script>
+  const $ = (id) => document.getElementById(id);
+  const svg = $("wires");
+  const log = (lead, rest) => {
+    const b = document.createElement("b");
+    b.textContent = lead;
+    $("log").replaceChildren(b, document.createTextNode(" " + (rest ?? "")));
+  };
+
+  // state: which session owns. 1 = normal, 2 = after promotion, 0 = mid-death
+  let owner = 1;
+  let busy = false;
+
+  function centerRight(el) {
+    const r = el.getBoundingClientRect(), s = svg.getBoundingClientRect();
+    return { x: r.right - s.left, y: r.top - s.top + r.height / 2 };
+  }
+  function centerLeft(el) {
+    const r = el.getBoundingClientRect(), s = svg.getBoundingClientRect();
+    return { x: r.left - s.left, y: r.top - s.top + r.height / 2 };
+  }
+  function wire(a, b, cls) {
+    const mid = (a.x + b.x) / 2;
+    const p = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    p.setAttribute("d", `M ${a.x} ${a.y} C ${mid} ${a.y}, ${mid} ${b.y}, ${b.x} ${b.y}`);
+    p.setAttribute("fill", "none");
+    p.setAttribute("stroke", cls === "green" ? "var(--green)" : "var(--wire)");
+    p.setAttribute("stroke-width", cls === "green" ? "1.8" : "1.3");
+    if (cls === "faint") p.setAttribute("stroke-dasharray", "4 4");
+    svg.appendChild(p);
+    return p;
+  }
+
+  const paths = {};
+  function draw() {
+    svg.replaceChildren();
+    const P = { c: $("p9219"), x: $("p9222") };
+    const S = { 1: $("s1"), 2: $("s2"), 3: $("s3") };
+
+    // owner holds both ports (green); forwarders hook the control port
+    for (const k of [1, 2, 3]) {
+      if (k === owner) {
+        paths["s" + k + "-c"] = wire(centerRight(S[k]), centerLeft(P.c), "green");
+        paths["own-x"] = wire(centerRight(S[k]), centerLeft(P.x), "green");
+      } else if (!(owner === 0 && k === 1)) {
+        paths["s" + k + "-c"] = wire(centerRight(S[k]), centerLeft(P.c), "faint");
+      }
+    }
+    // every profile's extension dials the SAME port; identity is the profileId
+    paths["x-c1"] = wire(centerRight(P.x), centerLeft($("c1")), owner ? "green" : "faint");
+    paths["x-c2"] = wire(centerRight(P.x), centerLeft($("c2")), owner ? "green" : "faint");
+
+    for (const el of [P.c, P.x]) el.classList.toggle("lit", owner !== 0);
+  }
+
+  function pulse(path, reverse, dur) {
+    return new Promise((done) => {
+      if (!path || matchMedia("(prefers-reduced-motion: reduce)").matches) return done();
+      const dot = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+      dot.setAttribute("r", "4.5");
+      dot.setAttribute("fill", "var(--green)");
+      dot.setAttribute("class", "pulse");
+      svg.appendChild(dot);
+      const len = path.getTotalLength(), t0 = performance.now();
+      (function step(t) {
+        let k = Math.min(1, (t - t0) / dur);
+        const at = path.getPointAtLength(len * (reverse ? 1 - k : k));
+        dot.setAttribute("cx", at.x); dot.setAttribute("cy", at.y);
+        if (k < 1) requestAnimationFrame(step);
+        else { dot.remove(); done(); }
+      })(t0);
+    });
+  }
+
+  async function runCall() {
+    if (busy) return; busy = true;
+    log("#3:", 'browser_click on {profile: "personal", tab: 2} …');
+    await pulse(paths["s3-c"], false, 550);
+    log("owner:", 'slug "personal" → profileId b7c1… — queued, serialized per tab.');
+    await pulse(paths["own-x"], false, 450);
+    await pulse(paths["x-c2"], false, 450);
+    log("Personal/extension:", "clicked. Snapshot captured …");
+    await new Promise((r) => setTimeout(r, 350));
+    await pulse(paths["x-c2"], true, 400);
+    await pulse(paths["own-x"], true, 400);
+    await pulse(paths["s3-c"], true, 500);
+    log("#3 gets the result.", "Same path from any window — the owner does the driving.");
+    busy = false;
+  }
+
+  async function killOwner() {
+    if (busy || owner !== 1) return; busy = true;
+    owner = 0;
+    $("s1").classList.add("dead");
+    $("r1").className = "chip dead"; $("r1").textContent = "EXITED";
+    $("d1").classList.add("off");
+    draw();
+    log("Owner exited.", "Ports :9219 and :9222 are free. Forwarders notice the drop …");
+    await new Promise((r) => setTimeout(r, 1100));
+    $("r2").className = "chip promoting"; $("r2").textContent = "PROMOTING…";
+    log("#2 and #3 re-race for :9219.", "Jittered retry — exactly one can win the bind.");
+    await new Promise((r) => setTimeout(r, 1100));
+    owner = 2;
+    $("r2").className = "chip"; $("r2").textContent = "OWNER";
+    draw();
+    log("#2 promoted.", "It binds both ports; #3 re-attaches; extensions reconnect and re-announce their tabs and slugs. Nobody reconfigured anything.");
+    $("btnKill").disabled = true;
+    $("btnReset").disabled = false;
+    busy = false;
+  }
+
+  function reset() {
+    owner = 1; busy = false;
+    $("s1").classList.remove("dead");
+    $("r1").className = "chip"; $("r1").textContent = "OWNER";
+    $("d1").classList.remove("off");
+    $("r2").className = "chip fwd"; $("r2").textContent = "FORWARDER";
+    $("btnKill").disabled = false;
+    $("btnReset").disabled = true;
+    draw();
+    log("Idle.", "The owner holds both ports. All profiles share :9222; windows #2 and #3 forward via :9219.");
+  }
+
+  $("btnCall").addEventListener("click", runCall);
+  $("btnKill").addEventListener("click", killOwner);
+  $("btnReset").addEventListener("click", reset);
+  addEventListener("resize", draw);
+  draw();
+</script>
+</body>
+</html>

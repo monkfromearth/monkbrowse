@@ -16,9 +16,14 @@ let ws: WebSocket | null = null;
 let attempt = 0;
 // Each connect() bumps this. A socket only reconnects if it's still the current
 // generation — so a superseded socket's late `close` can't spawn a rival socket
-// (the old reconnect-storm bug). `stopped` freezes reconnects (e.g. on conflict).
+// (the old reconnect-storm bug).
 let generation = 0;
-let stopped = false;
+// True only after a hello was acked ok, so a SW status query gets the truth
+// even mid-handshake.
+let isConnected = false;
+// Why the last connection attempt failed (e.g. the server's rejection reason),
+// so the popup can show it instead of a bare "Offline". Cleared on success.
+let lastError: string | null = null;
 
 async function bgSend(kind: string, extra: Record<string, unknown> = {}) {
   const res = (await chrome.runtime.sendMessage({ to: TO.bg, kind, ...extra })) as
@@ -32,11 +37,23 @@ async function bgSend(kind: string, extra: Record<string, unknown> = {}) {
 }
 
 function reportStatus(connected: boolean): void {
-  // Fire-and-forget. If the service worker is momentarily asleep/restarting the
-  // send rejects with "Receiving end does not exist" — harmless; swallow it.
-  chrome.runtime
-    .sendMessage({ to: TO.bg, kind: KIND.socketStatus, connected })
-    .catch(() => {});
+  isConnected = connected;
+  if (connected) lastError = null;
+  // Fire-and-forget. A sleeping/restarting service worker rejects the promise
+  // ("Receiving end does not exist"); an invalidated extension context makes
+  // sendMessage THROW synchronously. Both are harmless here — swallow both.
+  try {
+    chrome.runtime
+      .sendMessage({
+        to: TO.bg,
+        kind: KIND.socketStatus,
+        connected,
+        error: connected ? null : lastError,
+      })
+      .catch(() => {});
+  } catch {
+    // context gone — nobody left to tell
+  }
 }
 
 function browserSocket(socket: WebSocket): PeerSocket {
@@ -51,16 +68,19 @@ function browserSocket(socket: WebSocket): PeerSocket {
   };
 }
 
+// With scheduleReconnect's 1s base, backoffDelay is at its 30s cap from
+// attempt 8 on (1s · 2^8 > 30s) — the "slow retries" a rejection jumps to.
+const ATTEMPT_AT_BACKOFF_CAP = 8;
+
 function scheduleReconnect(gen: number): void {
   const delay = backoffDelay(attempt++, 1_000, 30_000);
   setTimeout(() => {
-    if (gen === generation && !stopped) void connect();
+    if (gen === generation) void connect();
   }, delay);
 }
 
 async function connect(): Promise<void> {
   const gen = ++generation; // this call is now the active generation
-  stopped = false;
   // Drop any prior socket; its onClose sees a stale gen and won't reconnect.
   try {
     ws?.close();
@@ -76,7 +96,11 @@ async function connect(): Promise<void> {
       hello: Hello;
       assignedPort: number;
     };
-  } catch {
+  } catch (err) {
+    // Can't even reach the service worker for connection info — still a
+    // failure the popup should be able to explain.
+    lastError = err instanceof Error ? err.message : String(err);
+    reportStatus(false);
     scheduleReconnect(gen);
     return;
   }
@@ -92,7 +116,7 @@ async function connect(): Promise<void> {
         if (gen !== generation) return; // a newer socket has taken over
         reportStatus(false);
         peer = null;
-        if (!stopped) scheduleReconnect(gen);
+        scheduleReconnect(gen);
       },
     },
     { defaultTimeoutMs: mcpConfig.defaultTimeoutMs },
@@ -113,15 +137,21 @@ async function connect(): Promise<void> {
           attempt = 0;
           reportStatus(true);
         } else {
-          // Port conflict etc. Don't retry until the user changes settings.
+          // Rejected (usually a port conflict with another profile/install).
+          // Surface the reason and keep retrying, but only at the backoff cap —
+          // the conflict may clear (e.g. the rival extension is removed).
           console.error("[offscreen] hello rejected:", ack.reason);
-          stopped = true;
+          lastError = ack.reason ?? "Connection rejected by the server.";
+          attempt = Math.max(attempt, ATTEMPT_AT_BACKOFF_CAP); // jump straight to the slow retries
           reportStatus(false);
-          socket.close();
+          socket.close(); // onClose schedules the retry
         }
       } catch (err) {
-        // Transient handshake failure — let onClose schedule a reconnect.
+        // Transient handshake failure — report now (with the reason), then
+        // let onClose schedule the reconnect.
         console.error("[offscreen] handshake failed:", err);
+        lastError = err instanceof Error ? err.message : String(err);
+        reportStatus(false);
         socket.close();
       }
     })();
@@ -140,7 +170,7 @@ chrome.runtime.onMessage.addListener((msg) => {
     void connect(); // supersedes + reconnects with fresh settings
   } else if (msg.kind === KIND.statusQuery) {
     // A restarted service worker is asking whether we're connected.
-    reportStatus(peer != null && !stopped);
+    reportStatus(isConnected);
   }
   return undefined;
 });

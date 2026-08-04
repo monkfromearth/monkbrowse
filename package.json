@@ -16,6 +16,7 @@
     "dev": "turbo run dev",
     "typecheck": "turbo run typecheck",
     "test": "turbo run test",
+    "e2e": "bun run build && bun scripts/e2e-chrome.mjs",
     "lint": "oxlint .",
     "package:extension": "turbo run package --filter=@monkbrowse/extension",
     "doctor": "bun run --cwd apps/server doctor",

@@ -25,7 +25,15 @@ const TIP_KEY = "tipSeenShareNumber";
 const THEME_KEY = "theme";
 let allTabs: PopupTab[] = [];
 let connected = false;
+let lastError: string | null = null;
+let shareAllMode = false;
 let activeIds: number[] = [];
+
+/** Tab-list responses from the SW carry both the tabs and the mode flag. */
+interface TabsResponse {
+  tabs: PopupTab[];
+  shareAll?: boolean;
+}
 let tipSeen = true; // assume seen until storage says otherwise (no flash)
 
 async function bg(kind: string, extra: Record<string, unknown> = {}): Promise<unknown> {
@@ -55,9 +63,12 @@ function displayLabel(port: number, label: string): string {
 async function refreshStatus(): Promise<void> {
   const [{ port, label }, state] = await Promise.all([
     getIdentity(),
-    bg(KIND.getState) as Promise<{ connected: boolean } | undefined>,
+    bg(KIND.getState) as Promise<
+      { connected: boolean; lastError?: string | null } | undefined
+    >,
   ]);
   connected = Boolean(state?.connected);
+  lastError = state?.lastError ?? null;
   stat.classList.toggle("live", connected);
   statText.textContent = connected ? "Connected" : "Offline";
   connSummary.textContent = `${connected ? "Connected" : "Offline"} · ${displayLabel(port, label)} · port ${port}`;
@@ -82,12 +93,16 @@ function updateContext(): void {
     if (acting.slot != null) {
       ctx.append(document.createTextNode(` · ${hostOf(acting.url)}`));
     }
-  } else if (!connected && allTabs.length) {
+  } else if (!connected && (allTabs.length || lastError)) {
     ctx.className = "ctx warn";
     ctx.hidden = false;
     const msg = document.createElement("span");
     msg.className = "msg";
-    msg.textContent = "Not connected. Start your AI client to link this Chrome.";
+    // Show the real failure (e.g. the server's rejection reason) over the
+    // generic nudge — a silent "Offline" with a known cause is a support trap.
+    msg.textContent =
+      lastError ?? "Not connected. Start your AI client to link this Chrome.";
+    msg.title = msg.textContent; // full text on hover if it truncates
     const help = document.createElement("button");
     help.className = "ctxlink";
     help.type = "button";
@@ -189,8 +204,11 @@ function tabRow(t: PopupTab): HTMLDivElement {
     '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M6 3h7v7M13 3L4 12" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
   go.addEventListener("click", async (e) => {
     e.stopPropagation();
-    await bg(KIND.activateTab, { tabId: t.tabId });
-    window.close();
+    const res = await bg(KIND.activateTab, { tabId: t.tabId });
+    // Tab gone between render and click: keep the popup open and drop the
+    // stale row instead of closing on a jump that never happened.
+    if (res) window.close();
+    else void loadTabs();
   });
   const sw = document.createElement("span");
   sw.className = "sw";
@@ -205,9 +223,9 @@ function tabRow(t: PopupTab): HTMLDivElement {
   const toggle = async (): Promise<void> => {
     const next = row.getAttribute("aria-pressed") !== "true";
     const res = (await bg(KIND.toggleShare, { tabId: t.tabId, shared: next })) as
-      | { tabs: PopupTab[] }
+      | TabsResponse
       | undefined;
-    if (res) setTabs(res.tabs);
+    if (res) setTabs(res);
   };
   row.addEventListener("click", () => void toggle());
   row.addEventListener("keydown", (e) => {
@@ -226,18 +244,33 @@ function groupHeader(text: string): HTMLDivElement {
   return h;
 }
 
+/**
+ * True when the header button should read (and act as) "Clear": Share All mode
+ * is on, or every tab is already shared manually. The label in render() and
+ * the click action MUST agree — both go through here.
+ */
+function inClearState(): boolean {
+  return shareAllMode || (allTabs.length > 0 && allTabs.every((t) => t.shared));
+}
+
 function render(): void {
   const term = search.value.trim().toLowerCase();
   const shared = allTabs.filter((t) => t.shared).length;
-  count.textContent = allTabs.length
-    ? `${shared} of ${allTabs.length} shared`
-    : "";
+  count.textContent = !allTabs.length
+    ? ""
+    : shareAllMode
+      ? `All ${allTabs.length} shared · new tabs too`
+      : `${shared} of ${allTabs.length} shared`;
   bar.hidden = allTabs.length === 0;
   clearBtn.hidden = search.value.length === 0;
   hint.hidden = !(allTabs.length > 0 && shared === 0 && !term);
   // First-share teaching moment: once they share a tab, show how to address it.
   tip.hidden = !(shared > 0 && !tipSeen && !term);
-  shareAllBtn.textContent = shared < allTabs.length ? "Share all" : "Clear";
+  const showClear = inClearState();
+  shareAllBtn.textContent = showClear ? "Clear" : "Share all";
+  shareAllBtn.title = showClear
+    ? "Stop sharing every tab"
+    : "Share every tab, including ones you open later";
 
   const shown = term
     ? allTabs.filter(
@@ -277,15 +310,16 @@ function render(): void {
   for (const t of otherTabs) list.append(tabRow(t));
 }
 
-function setTabs(tabs: PopupTab[]): void {
-  allTabs = tabs;
+function setTabs(res: TabsResponse): void {
+  allTabs = res.tabs;
+  if (res.shareAll !== undefined) shareAllMode = res.shareAll;
   render();
   updateContext();
 }
 
 async function loadTabs(): Promise<void> {
-  const res = (await bg(KIND.listTabs)) as { tabs: PopupTab[] } | undefined;
-  setTabs(res?.tabs ?? []);
+  const res = (await bg(KIND.listTabs)) as TabsResponse | undefined;
+  setTabs(res ?? { tabs: [] });
 }
 
 // --- live "AI is acting here": poll while the popup is open ---
@@ -445,11 +479,11 @@ list.addEventListener("keydown", (e) => {
 });
 
 shareAllBtn.addEventListener("click", async () => {
-  const shareAll = allTabs.filter((t) => t.shared).length < allTabs.length;
-  const res = (await bg(KIND.shareAll, { shared: shareAll })) as
-    | { tabs: PopupTab[] }
+  // "Share all" enters the persistent mode; "Clear" exits it and unshares all.
+  const res = (await bg(KIND.shareAll, { shared: !inClearState() })) as
+    | TabsResponse
     | undefined;
-  if (res) setTabs(res.tabs);
+  if (res) setTabs(res);
 });
 
 async function load(): Promise<void> {

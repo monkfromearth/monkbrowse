@@ -2,7 +2,9 @@ import { beforeEach, describe, expect, test } from "bun:test";
 
 import {
   __resetCache,
+  isShareAll,
   isShared,
+  setShareAll,
   setShared,
   sharedSet,
   sharedSlots,
@@ -57,5 +59,36 @@ describe("shares", () => {
     await setShared(101, true);
     __resetCache(); // simulate service-worker restart (storage survives)
     expect(await isShared(101)).toBe(true);
+  });
+});
+
+describe("Share All mode", () => {
+  test("every open tab counts as shared, including ones opened later", async () => {
+    await setShareAll(true);
+    const first = await sharedSlots([101, 102]);
+    expect(first.get(101)).toBe(1);
+    expect(first.get(102)).toBe(2);
+    // A new tab appears — no explicit setShared call, it's just open now.
+    const later = await sharedSlots([101, 102, 103]);
+    expect(later.get(103)).toBe(3);
+    expect(await isShared(103)).toBe(true);
+  });
+
+  test("exiting the mode keeps the tabs shared (materialized)", async () => {
+    await setShareAll(true);
+    await sharedSlots([101, 102]); // folds both into the stored set
+    await setShareAll(false);
+    expect(await isShareAll()).toBe(false);
+    expect(await isShared(101)).toBe(true);
+    expect(await isShared(102)).toBe(true);
+    // And new tabs are NOT auto-shared any more.
+    const slots = await sharedSlots([101, 102, 103]);
+    expect(slots.has(103)).toBe(false);
+  });
+
+  test("the flag survives a service-worker restart", async () => {
+    await setShareAll(true);
+    __resetCache();
+    expect(await isShareAll()).toBe(true);
   });
 });

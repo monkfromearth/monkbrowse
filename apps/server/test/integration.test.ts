@@ -26,13 +26,13 @@ interface Server {
 async function startServer(ports: number[]): Promise<Server> {
   const registry = new ConnectionRegistry(ports, "test");
   const queue = new TargetQueueManager();
-  const servers = await startListeners(registry, ports, "127.0.0.1");
+  const listeners = await startListeners(registry, ports, "127.0.0.1");
   return {
     ctx: { registry, queue },
-    servers,
+    servers: listeners.servers,
     close: () => {
       registry.closeAll();
-      for (const s of servers) s.close();
+      listeners.close();
     },
   };
 }
@@ -193,5 +193,65 @@ describe("server integration (real WS + Peer + tools)", () => {
     expect(again.ack.ok).toBe(true);
     const text = textOf(await toolHandlers.browser_list_tabs!(current.ctx, {}));
     expect(text).toContain("Work");
+  });
+});
+
+describe("port binding (taken ports: loud errors + rebind retry)", () => {
+  test("all ports taken -> tools explain the rival instance, then rebind heals", async () => {
+    const base = nextBase();
+    // A rival process (e.g. another monkbrowse server) already owns the port.
+    const rivalRegistry = new ConnectionRegistry([base], "rival");
+    const rival = await startListeners(rivalRegistry, [base], "127.0.0.1", 50);
+    expect(rival.servers.length).toBe(1);
+
+    const registry = new ConnectionRegistry([base], "test");
+    const listeners = await startListeners(registry, [base], "127.0.0.1", 50);
+    try {
+      // Half-alive, but no longer silent: the error names the real cause.
+      expect(listeners.servers.length).toBe(0);
+      expect(() => registry.resolveProfile()).toThrow(/could not bind/);
+      expect(() => registry.resolveProfile(base)).toThrow(/not bound by this server/);
+
+      // The rival exits; the retry loop must reclaim the port.
+      rival.close();
+      const deadline = Date.now() + 3_000;
+      while (listeners.servers.length === 0 && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      expect(listeners.servers.length).toBe(1);
+
+      // And a real extension handshake now lands on THIS instance.
+      const { ack, peer } = await connectProfile(base, "uuid-a", "Work");
+      expect(ack.ok).toBe(true);
+      expect(registry.listConnected().length).toBe(1);
+      peer.close();
+    } finally {
+      listeners.close();
+      rival.close();
+    }
+  });
+
+  test("partially bound range keeps serving the free ports", async () => {
+    const base = nextBase();
+    const rivalRegistry = new ConnectionRegistry([base], "rival");
+    const rival = await startListeners(rivalRegistry, [base], "127.0.0.1", 50);
+
+    const registry = new ConnectionRegistry([base, base + 1], "test");
+    const listeners = await startListeners(
+      registry,
+      [base, base + 1],
+      "127.0.0.1",
+      50,
+    );
+    try {
+      expect(listeners.servers.length).toBe(1);
+      const { ack } = await connectProfile(base + 1, "uuid-b", "Home");
+      expect(ack.ok).toBe(true);
+      // The taken port errors with the rival explanation, not a generic nudge.
+      expect(() => registry.resolveProfile(base)).toThrow(/not bound by this server/);
+    } finally {
+      listeners.close();
+      rival.close();
+    }
   });
 });

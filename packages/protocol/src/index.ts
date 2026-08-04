@@ -18,3 +18,14 @@ export {
   type TabsChanged,
   CONTROL,
 } from "./handshake";
+export {
+  FwdHelloSchema,
+  type FwdHello,
+  FwdHelloAckSchema,
+  type FwdHelloAck,
+  CallToolSchema,
+  type CallTool,
+  CallToolResultSchema,
+  type CallToolResult,
+  FWD,
+} from "./control";

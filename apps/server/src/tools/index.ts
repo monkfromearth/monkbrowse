@@ -1,13 +1,10 @@
-import type {
-  ImageContent,
-  TextContent,
-} from "@modelcontextprotocol/sdk/types.js";
 import type { z } from "zod";
 
 import { readFile } from "node:fs/promises";
 import { basename } from "node:path";
 
 import {
+  type CallToolResult,
   ClickTool,
   CloseTabTool,
   DragTool,
@@ -33,17 +30,20 @@ import type { ConnectionRegistry, ProfileConnection } from "../registry";
 import type { TargetQueueManager } from "../queue";
 import { captureAriaSnapshot } from "./aria-snapshot";
 
-export type ToolResult = {
-  content: (TextContent | ImageContent)[];
-  isError?: boolean;
-};
+/**
+ * One MCP tool result. Aliased to the control-wire schema's shape so a tool
+ * can never return content the owner->forwarder path can't carry — drift
+ * between the two would otherwise only surface as a runtime parse failure on
+ * forwarded calls.
+ */
+export type ToolResult = CallToolResult;
 
 export interface ToolContext {
   registry: ConnectionRegistry;
   queue: TargetQueueManager;
 }
 
-type Content = TextContent | ImageContent;
+type Content = ToolResult["content"][number];
 
 function ok(text: string, extra: Content[] = []): ToolResult {
   return { content: [{ type: "text", text }, ...extra] };

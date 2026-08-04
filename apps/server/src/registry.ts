@@ -53,11 +53,18 @@ export class ConnectionRegistry {
   private readonly byPort = new Map<number, ProfileConnection>();
   private readonly byProfileId = new Map<string, number>();
   private lastUsedPort: number | null = null;
+  /**
+   * Ports this instance actually bound. Starts as all configured ports
+   * (assume bound) until the listener layer reports; an empty set means a
+   * rival server holds every port and this instance is running half-alive.
+   */
+  private boundPorts: Set<number>;
 
   constructor(
     ports: number[],
     private readonly serverVersion: string,
   ) {
+    this.boundPorts = new Set(ports);
     for (const port of ports) {
       this.byPort.set(port, freshConnection(port));
     }
@@ -65,6 +72,11 @@ export class ConnectionRegistry {
 
   get(port: number): ProfileConnection | undefined {
     return this.byPort.get(port);
+  }
+
+  /** Called by the listener layer whenever the set of bound ports changes. */
+  setBoundPorts(ports: number[]): void {
+    this.boundPorts = new Set(ports);
   }
 
   listConnected(): ProfileConnection[] {
@@ -97,7 +109,7 @@ export class ConnectionRegistry {
         ok: false,
         assignedPort: port,
         serverVersion: this.serverVersion,
-        reason: `Port ${port} is already in use by profile "${conn.label}". Pick a different port in the extension options.`,
+        reason: `Port ${port} is already in use by profile "${conn.label}" — another Chrome profile, or a second copy of the extension (e.g. Web Store + unpacked), is connected on it. Pick a different port in this extension's options, or remove the duplicate extension.`,
       };
     }
 
@@ -228,9 +240,7 @@ export class ConnectionRegistry {
       }
     }
     if (connected.length === 0) {
-      throw new Error(
-        "No browser profile is connected. Open the Monkbrowse extension in a Chrome profile and click Connect.",
-      );
+      throw new Error(this.noProfilesMessage());
     }
     throw new Error(
       `Multiple profiles are connected — specify which with the "profile" argument. ${this.candidatesHint()}`,
@@ -286,6 +296,17 @@ export class ConnectionRegistry {
   }
 
   private noConnectionMessage(conn: ProfileConnection): string {
+    if (!this.boundPorts.has(conn.port)) {
+      return `Port ${conn.port} is not bound by this server instance — another process is holding it (usually another monkbrowse server, or a port forward into a VM). Extensions on that port are talking to the other process. Stop it; this instance retries the port every few seconds and will take over.`;
+    }
     return `Profile "${conn.label}" (port ${conn.port}) is not connected. Open the Monkbrowse extension in that Chrome profile and click Connect.`;
+  }
+
+  private noProfilesMessage(): string {
+    if (this.boundPorts.size === 0) {
+      const ports = [...this.byPort.keys()];
+      return `This monkbrowse server could not bind any of its WebSocket ports (${ports[0]}-${ports[ports.length - 1]}) — another process is holding them (usually another monkbrowse server, or a port forward into a VM), so extensions are connected to that one instead. Stop the other process (this instance retries the ports every few seconds and will take over), or use the instance that owns the ports.`;
+    }
+    return "No browser profile is connected. Open the Monkbrowse extension in a Chrome profile and click Connect.";
   }
 }

@@ -9,6 +9,7 @@ import type { ConnectionRegistry } from "./registry";
 import { wsToPeerSocket } from "./ws-adapter";
 
 const HELLO_TIMEOUT_MS = 10_000;
+const REBIND_INTERVAL_MS = 5_000;
 
 /** Try to bind one port; resolve the server, or null if the port is taken. */
 function bindPort(
@@ -33,26 +34,102 @@ function bindPort(
   });
 }
 
-/** Bind one WebSocketServer per configured port and wire the handshake. */
+export interface Listeners {
+  /** Live WebSocket servers, one per successfully bound port. */
+  readonly servers: WebSocketServer[];
+  /** Stop the rebind timer and close every bound server. */
+  close(): void;
+}
+
+/**
+ * Bind one WebSocketServer per configured port and wire the handshake. Ports
+ * that are taken (usually by another monkbrowse instance) are retried every
+ * {@link REBIND_INTERVAL_MS}, so a half-bound instance heals itself when the
+ * rival exits instead of staying silently dead. The registry is told which
+ * ports are actually bound so tool errors can say the real reason.
+ */
 export async function startListeners(
   registry: ConnectionRegistry,
   ports: number[],
   host: string = mcpConfig.host,
-): Promise<WebSocketServer[]> {
-  const bound = await Promise.all(
-    ports.map((port) => bindPort(registry, port, host)),
-  );
-  const servers = bound.filter((s): s is WebSocketServer => s !== null);
-  if (servers.length === 0) {
+  rebindIntervalMs: number = REBIND_INTERVAL_MS,
+): Promise<Listeners> {
+  const byPort = new Map<number, WebSocketServer>();
+  const range = `${host}:${ports[0]}-${ports[ports.length - 1]}`;
+  let closed = false;
+
+  const bindMissing = async (): Promise<number[]> => {
+    const missing = ports.filter((p) => !byPort.has(p));
+    const bound = await Promise.all(
+      missing.map(async (port) => {
+        const wss = await bindPort(registry, port, host);
+        if (!wss) return null;
+        if (closed) {
+          // Teardown began while this bind was in flight — don't leak it.
+          wss.close();
+          return null;
+        }
+        byPort.set(port, wss);
+        return port;
+      }),
+    );
+    if (!closed) registry.setBoundPorts([...byPort.keys()]);
+    return bound.filter((p): p is number => p !== null);
+  };
+
+  await bindMissing();
+  if (byPort.size === 0) {
     debugLog(
-      `[ws] no ports free in ${host}:${ports[0]}-${ports[ports.length - 1]} — is another monkbrowse server already running?`,
+      `[ws] NO ports free in ${range} — another process holds them (another monkbrowse server, or a port forward). ` +
+        `Retrying every ${rebindIntervalMs / 1000}s; this instance will take over when the ports free up.`,
     );
   } else {
-    debugLog(
-      `[ws] listening on ${host}:${ports[0]}-${ports[ports.length - 1]} (${servers.length}/${ports.length} ports)`,
-    );
+    debugLog(`[ws] listening on ${range} (${byPort.size}/${ports.length} ports)`);
   }
-  return servers;
+
+  let timer: ReturnType<typeof setInterval> | null = null;
+  let rebinding = false;
+  if (byPort.size < ports.length) {
+    timer = setInterval(() => {
+      if (rebinding) return;
+      rebinding = true;
+      void bindMissing()
+        .then((reclaimed) => {
+          if (reclaimed.length > 0) {
+            debugLog(
+              `[ws] reclaimed port(s) ${reclaimed.join(", ")} (${byPort.size}/${ports.length} bound)`,
+            );
+          }
+          if (byPort.size === ports.length && timer) {
+            clearInterval(timer);
+            timer = null;
+          }
+        })
+        .catch((err: unknown) => {
+          // bindPort resolves rather than rejects, but a retry loop must
+          // never be the source of an unhandled rejection.
+          debugLog(`[ws] rebind attempt failed: ${String(err)}`);
+        })
+        .finally(() => {
+          rebinding = false;
+        });
+    }, rebindIntervalMs);
+    // The retry loop must not keep an otherwise-finished process alive.
+    timer.unref?.();
+  }
+
+  return {
+    get servers() {
+      return [...byPort.values()];
+    },
+    close() {
+      if (closed) return; // idempotent
+      closed = true;
+      if (timer) clearInterval(timer);
+      timer = null;
+      for (const wss of byPort.values()) wss.close();
+    },
+  };
 }
 
 function handleConnection(

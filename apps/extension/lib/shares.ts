@@ -3,18 +3,26 @@
  * are visible to the AI and drivable. Shared tabs get a stable number (slot);
  * unshared tabs are invisible to the server. Persisted to chrome.storage.local
  * so shares + numbers survive service-worker restarts.
+ *
+ * Share All mode: a persisted flag that makes every open tab — including tabs
+ * opened later — count as shared. While it's on, {@link sharedSlots} folds all
+ * open tabs into the shared set on each reconciliation, so the stored set stays
+ * current and exiting the mode keeps the tabs shared (materialized) for free.
  */
 const SHARED_KEY = "sharedTabs"; // number[]  — shared chrome tab ids
 const SLOT_KEY = "tabSlots"; // { [tabId]: slot } — numbers for shared tabs
+const SHARE_ALL_KEY = "shareAllMode"; // boolean — auto-share every tab
 
 let shared: Set<number> | null = null;
 let slots: Record<number, number> | null = null;
+let shareAll = false;
 let loading: Promise<void> | null = null;
 
 /** Test-only: clear the in-memory cache so the next call re-reads storage. */
 export function __resetCache(): void {
   shared = null;
   slots = null;
+  shareAll = false;
   loading = null;
 }
 
@@ -22,9 +30,14 @@ async function ensure(): Promise<void> {
   if (shared && slots) return;
   if (!loading) {
     loading = (async () => {
-      const s = await chrome.storage.local.get([SHARED_KEY, SLOT_KEY]);
+      const s = await chrome.storage.local.get([
+        SHARED_KEY,
+        SLOT_KEY,
+        SHARE_ALL_KEY,
+      ]);
       shared = new Set((s[SHARED_KEY] as number[] | undefined) ?? []);
       slots = (s[SLOT_KEY] as Record<number, number> | undefined) ?? {};
+      shareAll = Boolean(s[SHARE_ALL_KEY]);
     })();
   }
   try {
@@ -39,7 +52,24 @@ async function persist(): Promise<void> {
   await chrome.storage.local.set({
     [SHARED_KEY]: [...shared!],
     [SLOT_KEY]: slots,
+    [SHARE_ALL_KEY]: shareAll,
   });
+}
+
+export async function isShareAll(): Promise<boolean> {
+  await ensure();
+  return shareAll;
+}
+
+/**
+ * Turn Share All mode on or off. Turning it off does NOT unshare anything —
+ * the set already holds every open tab (kept current by sharedSlots), so the
+ * user drops back to manual sharing with the same tabs shared.
+ */
+export async function setShareAll(on: boolean): Promise<void> {
+  await ensure();
+  shareAll = on;
+  await persist();
 }
 
 export async function isShared(tabId: number): Promise<boolean> {
@@ -90,6 +120,13 @@ export async function sharedSlots(
 ): Promise<Map<number, number>> {
   await ensure();
   const open = new Set(openIds);
+
+  // Share All mode: every open tab counts as shared. Folding them into the
+  // stored set here (this runs on every tab event) is what auto-shares new
+  // tabs — and keeps the set current for a clean exit from the mode.
+  if (shareAll) {
+    for (const id of openIds) shared!.add(id);
+  }
 
   // Deleting the current entry while iterating a live Set is well-defined.
   for (const id of shared!) {

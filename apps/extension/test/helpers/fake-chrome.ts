@@ -21,6 +21,8 @@ export interface FakeChromeHandle {
   storage: Record<string, unknown>;
   screenshots: number;
   captureCalledWhileActive: boolean[];
+  /** Last painted action badge (text + background color). */
+  badge: { text: string; color: string };
   addTab(p?: Partial<FakeTab>): FakeTab;
 }
 
@@ -39,6 +41,7 @@ export function installFakeChrome(responder: Responder): FakeChromeHandle {
     storage: {},
     screenshots: 0,
     captureCalledWhileActive: [],
+    badge: { text: "", color: "" },
     addTab(p = {}) {
       const tab: FakeTab = {
         id: p.id ?? ++nextId,
@@ -142,6 +145,15 @@ export function installFakeChrome(responder: Responder): FakeChromeHandle {
     },
     runtime: {
       getManifest: () => ({ version: "0.0.0-test" }),
+    },
+    action: {
+      setBadgeText({ text }: { text: string }) {
+        handle.badge.text = text;
+      },
+      setBadgeBackgroundColor({ color }: { color: string }) {
+        handle.badge.color = color;
+      },
+      setBadgeTextColor() {},
     },
   };
 

@@ -134,18 +134,51 @@ Open the popup, toggle a tab **on** (it gets a number like `#1`), and tell the A
 
 > The one-click configs above work today (`monkbrowse` is on npm). Prefer to hack on it? [Build from source](#build-from-source).
 
+<a id="unpacked"></a>
+
+#### Can't use the Web Store? Run the extension unpacked
+
+The published server pairs fine with a locally built extension — you don't have to run the server from source too. One extra flag is all it takes.
+
+The server only accepts WebSocket connections from allow-listed extension ids, and the Web Store id is the only one allowed by default. An unpacked build's id is derived from its folder path, so it gets refused until you name it:
+
+```bash
+git clone https://github.com/monkfromearth/monkbrowse && cd monkbrowse
+bun install && bun run build          # → apps/extension/dist/chrome-mv3
+```
+
+Then `chrome://extensions` → **Developer mode** → **Load unpacked** → pick `apps/extension/dist/chrome-mv3`, and copy the **ID** Chrome shows on the card. Point your client at the published server with that id:
+
+```bash
+claude mcp add monkbrowse -- npx -y monkbrowse --allow-extension <your-id>
+```
+
+```json
+{
+  "mcpServers": {
+    "monkbrowse": {
+      "command": "npx",
+      "args": ["-y", "monkbrowse", "--allow-extension", "<your-id>"]
+    }
+  }
+}
+```
+
+`bunx` / `pnpm dlx` work in place of `npx`. Every Chrome profile you load the extension into unpacked gets its **own** id — pass each one (`--allow-extension <id1> <id2>`). Keep the npm server and the built extension on the same version; the handshake rejects a wire-protocol mismatch and the popup says which side to update.
+
 ## Quickstart
 
 After the build and both halves are installed:
 
 1. **Share a tab.** Open the monkbrowse popup and flip the **Share** toggle on a tab. It gets a number (1, 2, 3…). Nothing is visible to the AI until you do this.
-2. **Prove the round-trip.** Run the doctor with `--probe`, a bare server that reports which profiles connect and reads the shared tab back:
+2. **Prove the round-trip.** If you have the repo cloned, run the doctor with `--probe` — a bare server that reports which profiles connect and reads the shared tab back (it is not part of the npm package):
 
    ```bash
    bun run doctor --probe
+   bun run doctor --probe --allow-extension <your-id>   # unpacked extension
    ```
 
-   You should see the connected profile, its slug, and its tab count. Stop it with Ctrl-C before your AI app starts its own server.
+   You should see the connected profile, its slug, and its tab count. Stop it with Ctrl-C before your AI app starts its own server. Installed via `npx`? Skip this — the popup's green **Connected** dot tells you the same thing once your MCP client has the server running.
 3. **Ask your AI.** With your MCP client running:
 
    > "On tab 1, take a snapshot."

@@ -11,7 +11,7 @@ What's done, what's next, and in what order. Checked = shipped on `main`.
 - [x] Per-tab serialization + cross-tab/profile concurrency; retry only idempotent reads
 - [x] MV3 survival: offscreen-owned socket, keepalive alarm, reconnect w/ backoff
 - [x] ~96 tests incl. headless-DOM engine, fake-chrome executor, full-loop (no Chrome needed)
-- [x] Doctor (`bun run doctor --probe`) + CDP debug harness for extension consoles
+- [x] Doctor shipped in the bin (`npx monkbrowse doctor --probe`) + CDP debug harness for extension consoles
 - [x] Brand (mark, wordmark, icons), per-AI-app install README, docs set
 - [x] Popup v3: search, favicons, Share all, single scroll, a11y
 - [x] npm-publishable server (`npx monkbrowse`, name claimed in manifest, unpublished)

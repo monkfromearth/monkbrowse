@@ -4,6 +4,12 @@ import { defineConfig } from "wxt";
 export default defineConfig({
   // Build into dist/ (dist/chrome-mv3, dist/*.zip) to match the server's dist/.
   outDir: "dist",
+  // Vite emits `<link rel="modulepreload" crossorigin>` for shared chunks. On an
+  // extension page Chrome treats that crossorigin request as a different world
+  // than the module import, so the preload is discarded and logged as an error
+  // ("cross-world extension resource mismatch") on every offscreen/popup load.
+  // Everything is local and already bundled, so the preload buys nothing.
+  vite: () => ({ build: { modulePreload: false } }),
   zip: {
     name: "monkbrowse",
   },

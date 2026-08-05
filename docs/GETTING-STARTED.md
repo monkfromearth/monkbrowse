@@ -40,10 +40,15 @@ Install monkbrowse from the **[Chrome Web Store](https://chromewebstore.google.c
 
 ## Quick check — is the extension connecting?
 
-If you cloned the repo, run the doctor — a bare server that just prints who connects (skip this if you installed via npx):
+Run the **doctor** — a bare server that speaks no MCP and just prints who
+connects. Close your AI app first: only one process at a time can hold the
+extension port, and the doctor exits with a plain message if it is taken.
 
 ```bash
-bun run doctor
+npx -y monkbrowse doctor                                # installed from npm
+npx -y monkbrowse doctor --allow-extension <your-id>    # unpacked build
+npx -y monkbrowse doctor --probe                        # also read the shared tab
+bun run doctor                                          # from a clone
 ```
 
 Load the extension, and you should see:
@@ -51,6 +56,14 @@ Load the extension, and you should see:
 ```
   [time] connected profiles:
       ✓ Work  ·  profile "work"  ·  12 tabs
+```
+
+With `--probe` it goes one step further and reads the active shared tab once,
+printing its title, URL, and element count — that proves the whole chain, not
+just the handshake:
+
+```
+      ↳ read active tab: "Hacker News" (https://news.ycombinator.com) — 84 elements found
 ```
 
 If you see that, the browser half works — any remaining issue is on the MCP
@@ -90,7 +103,8 @@ Ask the AI (or use the MCP Inspector: `bun run --cwd apps/server inspector`):
 
 | Symptom | Cause / fix |
 |---|---|
-| "No browser profile is connected" | The extension isn't connected. Open its popup — the status dot should be green **Connected**; if not, check your MCP client is running (it launches the server). |
+| "No browser profile is connected" | The extension isn't connected. Open its popup — the status dot should be green **Connected**; if not, check your MCP client is running (it launches the server). To see which half is at fault, close the client and run `npx -y monkbrowse doctor`. |
+| Doctor says the port is already in use | Something else holds `:9222` — almost always a monkbrowse server your AI app started. Quit that app and re-run. |
 | Unpacked build never connects | The server only accepts allow-listed extension ids, and unpacked ids are path-derived. Start it with `--allow-extension <your-id>`. |
 | Popup says "update the extension" / "update the server" | Version mismatch across the wire (`protocol` check). Update the named side — `npx monkbrowse@latest` for the server, Web Store auto-update (or rebuild) for the extension. |
 | Tool hangs then times out | The target tab is a `chrome://` / Web Store page (Chrome blocks scripting there), or the service worker was asleep — retry; it reconnects. |

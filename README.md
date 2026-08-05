@@ -134,18 +134,59 @@ Open the popup, toggle a tab **on** (it gets a number like `#1`), and tell the A
 
 > The one-click configs above work today (`monkbrowse` is on npm). Prefer to hack on it? [Build from source](#build-from-source).
 
+<a id="unpacked"></a>
+
+#### Can't use the Web Store? Run the extension unpacked
+
+The published server pairs fine with a locally built extension — you don't have to run the server from source too. One extra flag is all it takes.
+
+The server only accepts WebSocket connections from allow-listed extension ids, and the Web Store id is the only one allowed by default. An unpacked build's id is derived from its folder path, so it gets refused until you name it:
+
+```bash
+git clone https://github.com/monkfromearth/monkbrowse && cd monkbrowse
+bun install && bun run build          # → apps/extension/dist/chrome-mv3
+```
+
+Then `chrome://extensions` → **Developer mode** → **Load unpacked** → pick `apps/extension/dist/chrome-mv3`, and copy the **ID** Chrome shows on the card. Point your client at the published server with that id:
+
+```bash
+claude mcp add monkbrowse -- npx -y monkbrowse --allow-extension <your-id>
+```
+
+```json
+{
+  "mcpServers": {
+    "monkbrowse": {
+      "command": "npx",
+      "args": ["-y", "monkbrowse", "--allow-extension", "<your-id>"]
+    }
+  }
+}
+```
+
+`bunx` / `pnpm dlx` work in place of `npx`. An unpacked id is derived from the **folder** it was loaded from, so loading the same `dist/chrome-mv3` into several Chrome profiles reuses one id — but a second copy at a different path gets a different one. Check `chrome://extensions` in each profile and pass every distinct id (`--allow-extension <id1> <id2>`). Keep the npm server and the built extension on the same version; the handshake rejects a wire-protocol mismatch and the popup says which side to update.
+
+To check the id is right before wiring your client, close the AI app and run `npx -y monkbrowse doctor --allow-extension <your-id>` — it prints every profile that connects.
+
 ## Quickstart
 
 After the build and both halves are installed:
 
 1. **Share a tab.** Open the monkbrowse popup and flip the **Share** toggle on a tab. It gets a number (1, 2, 3…). Nothing is visible to the AI until you do this.
-2. **Prove the round-trip.** Run the doctor with `--probe`, a bare server that reports which profiles connect and reads the shared tab back:
+2. **Prove the round-trip.** Close your AI app first (one process at a time can hold the port), then run the **doctor** — a bare server that speaks no MCP and only prints which profiles connect:
 
    ```bash
-   bun run doctor --probe
+   npx -y monkbrowse doctor --probe
+   npx -y monkbrowse doctor --probe --allow-extension <your-id>   # unpacked extension
+   bun run doctor --probe                                         # from a clone
    ```
 
-   You should see the connected profile, its slug, and its tab count. Stop it with Ctrl-C before your AI app starts its own server.
+   ```
+   ✓ Work  ·  profile "work"  ·  12 tabs
+       ↳ read active tab: "Hacker News" (https://news.ycombinator.com) — 84 elements found
+   ```
+
+   Profile shows up → the browser half is fine, so anything still broken is on the AI side. Nothing shows up → it is the extension, the id allow-list, or the port. Ctrl-C to stop, then start your AI app again.
 3. **Ask your AI.** With your MCP client running:
 
    > "On tab 1, take a snapshot."
@@ -222,7 +263,7 @@ Then point your client at `bun /ABSOLUTE/PATH/apps/server/dist/index.js` and loa
 bun run typecheck          # turbo, all packages + apps (also the isomorphism guard)
 bun run test               # bun test, unit + server integration (no browser needed)
 bun run build              # server → apps/server/dist ; extension → apps/extension/dist/chrome-mv3
-bun run doctor             # bare server that prints which Chrome profiles connect
+bun run doctor             # = monkbrowse doctor; prints which Chrome profiles connect
 bun run dev:server         # bun --watch on the server
 bun run dev:extension      # wxt dev
 bun run package:extension  # wxt zip

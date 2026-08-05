@@ -102,6 +102,32 @@ criticals. Three fixed:
 Skipped: range-validating `pollIntervalMs`. It is an internal test seam, not a
 user-facing flag, and no caller can reach it from the CLI.
 
+A second review pass added three more:
+
+- `program.parseAsync` replaces `program.parse`. Both actions are async, and
+  `parse` drops a rejected action promise, so a server or doctor that failed to
+  start would have exited 0.
+- `monkbrowse --allow-extension <id> doctor` read `doctor` as a second id (the
+  flag is variadic) and only complained about its shape. It now says the
+  command was swallowed and shows the working order.
+- The npm-facing `apps/server/README.md` gained the unpacked-build flag and a
+  "Check the connection" section — it is what people see on npmjs.com, and it
+  had neither.
+
+## Release
+
+- **`apps/server` → 0.3.1.** Required: npm latest is 0.3.0, which has no
+  `doctor`, so the docs in this branch describe a command the published bin
+  does not have.
+- **`apps/extension` → 0.3.1.** The built output changed (`modulePreload`), so
+  the version should not claim to be the 0.3.0 artifact. The Web Store upload
+  is optional — the fix only removes a console error, and the halves do not
+  need matching versions (the handshake compares `PROTOCOL_VERSION`, still 1).
+- Publish with **`bun publish`** from `apps/server`, never `npm publish`: bun
+  rewrites `"zod": "catalog:"` to `"^3.24.2"` in the packed manifest. Verified
+  by unpacking the dry-run tarball — npm would have shipped the literal
+  `catalog:` and broken every install.
+
 ## Verified
 
 - `bun run typecheck` 7/7 · `bun run test` 73 pass, 0 fail · `bun run lint`

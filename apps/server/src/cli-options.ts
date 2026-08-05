@@ -26,12 +26,20 @@ export function parsePortOption(
   return { port };
 }
 
+/** Subcommands that a variadic `--allow-extension` would otherwise swallow. */
+const SUBCOMMANDS = new Set(["doctor"]);
+
 /** The first malformed extension id, as a ready-to-print message. */
 export function validateExtensionIds(ids: readonly string[]): string | null {
   for (const id of ids) {
-    if (!EXTENSION_ID.test(id)) {
-      return `Invalid --allow-extension "${id}": a Chrome extension id is 32 letters a-p.`;
+    if (EXTENSION_ID.test(id)) continue;
+    // `--allow-extension <id...>` is variadic, so `monkbrowse --allow-extension
+    // <id> doctor` reads "doctor" as a second id and the subcommand never runs.
+    // Say so instead of only complaining about the shape.
+    if (SUBCOMMANDS.has(id)) {
+      return `"${id}" was read as an --allow-extension value, not a command, because --allow-extension takes a list. Put the command first: monkbrowse ${id} --allow-extension <id>`;
     }
+    return `Invalid --allow-extension "${id}": a Chrome extension id is 32 letters a-p.`;
   }
   return null;
 }

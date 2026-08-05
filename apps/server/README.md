@@ -121,6 +121,27 @@ Add `--scope user` (Claude) or `-s user` (Gemini) to install it for every projec
 
 monkbrowse drives your real Chrome, so it needs a small extension. Install it from the **[Chrome Web Store](https://monkfromearth.github.io/monkbrowse/guide/install#_2-install-the-chrome-extension)**, then open the popup, toggle a tab **on** (it gets a number like `#1`), and tell the AI *"on tab 1, do X."*
 
+**Running an unpacked build instead?** The server only admits allow-listed extension ids, and an unpacked build's id comes from the folder it was loaded from. Pass it in:
+
+```bash
+npx -y monkbrowse --allow-extension <id-from-chrome://extensions>
+```
+
+## Check the connection
+
+Something not working? Close your AI app (only one process can hold the port) and run the doctor — a bare server that speaks no MCP and just prints which Chrome profiles connect:
+
+```bash
+npx -y monkbrowse doctor [--probe] [--allow-extension <id>...]
+```
+
+```
+✓ Work  ·  profile "work"  ·  12 tabs
+    ↳ read active tab: "Hacker News" (https://news.ycombinator.com) — 84 elements found
+```
+
+The profile shows up → the browser half works, so anything still broken is on the AI side. Nothing shows up → the extension, the id allow-list, or the port. `--probe` adds the second line by reading the active shared tab once, which proves the whole round trip.
+
 ## Privacy
 
 100% local. The server binds only to `127.0.0.1`, the extension talks only to that local server, and **nothing is sent to any third party** — no telemetry, no analytics, no account. The AI sees only the tabs you explicitly share, and a call against an unshared tab is refused. See the [privacy policy](https://monkfromearth.github.io/monkbrowse/privacy).

@@ -146,4 +146,9 @@ Example:
     },
   );
 
-program.parse(process.argv);
+// parseAsync, not parse: both actions are async, and `parse` drops a rejected
+// action promise — a server or doctor that failed to start would exit 0.
+program.parseAsync(process.argv).catch((err: unknown) => {
+  debugLog("[monkbrowse] failed to start:", err);
+  process.exit(1);
+});

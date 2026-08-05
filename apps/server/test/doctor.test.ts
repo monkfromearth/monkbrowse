@@ -132,6 +132,13 @@ describe("cli options", () => {
     expect(validateExtensionIds(["a".repeat(31)])).toContain("--allow-extension");
   });
 
+  test("a subcommand swallowed by the variadic flag says how to fix it", () => {
+    // `monkbrowse --allow-extension <id> doctor` reads "doctor" as a value.
+    const message = validateExtensionIds([TEST_EXT_ID, "doctor"]);
+    expect(message).toContain("Put the command first");
+    expect(message).toContain("monkbrowse doctor");
+  });
+
   test("buildAllowedOrigins always keeps the Web Store id", () => {
     const origins = buildAllowedOrigins([TEST_EXT_ID]);
     expect(origins.size).toBe(2);

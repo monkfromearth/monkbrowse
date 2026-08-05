@@ -1,6 +1,45 @@
 # 2026-08-05 — unpacked extension + published server
 
-Branch: `2026-08-05-unpacked-install-docs`. Docs + one build-config fix, no runtime code touched.
+Branch: `2026-08-05-unpacked-install-docs`. Ships the doctor in the published
+binary, documents the unpacked-extension path, and kills a console error on
+every extension page load.
+
+## Added
+
+- **`monkbrowse doctor` is part of the npm package.** It used to be a repo-only
+  script (`bun run src/doctor.ts`), so the people most likely to need it — the
+  ones who installed with `npx` and have no clone — could not run it. It is now
+  a subcommand of the shipped bin:
+
+  ```bash
+  npx -y monkbrowse doctor [--probe] [--allow-extension <id>...] [--port <n>]
+  ```
+
+  `--probe` reads each newly connected profile's active shared tab once and
+  prints its title, URL, and element count, which proves the whole chain
+  (server → offscreen socket → service worker → content script → DOM) rather
+  than just the handshake. Bundle grew ~3 KB.
+- `apps/server/src/cli-options.ts` — port parsing, extension-id validation, and
+  the allowed-Origin set, shared by the server and the doctor so a flag means
+  the same thing in both. Previously inline in `index.ts` and duplicated by
+  hand in `doctor.ts`.
+
+## Changed
+
+- **`src/doctor.ts` is now a module, not a script.** It exports
+  `runDoctor(opts)` returning a `DoctorHandle` (`ok`, `stop()`), with the port,
+  Origins, probe flag, poll interval, and output writer injected — no top-level
+  side effects, so tests drive it directly. `bun run doctor` now goes through
+  `src/index.ts doctor`, so the clone exercises the exact code path that ships.
+- **The doctor refuses a held port instead of retrying forever.** It used to
+  inherit the server's rebind loop and sit there printing "TAKEN … retrying
+  every 5s", which reads as a hang. It now checks the port first and exits 1
+  with a message naming the real cause (a monkbrowse server your AI app
+  started) and the fix (quit that app).
+- **The doctor reports on its first tick.** The change-detector started at `""`,
+  which is exactly what an empty profile list serialises to, so the
+  "waiting for a Chrome profile to connect…" line never printed and an idle
+  doctor looked frozen.
 
 ## Fixed
 
@@ -23,15 +62,33 @@ Branch: `2026-08-05-unpacked-install-docs`. Docs + one build-config fix, no runt
   copy the id → point the client at `npx -y monkbrowse --allow-extension <id>`,
   with the `bunx`/`pnpm dlx` note, the per-profile-id warning (each unpacked
   load gets its own path-derived id), and the version-match caveat.
-- **README Quickstart:** the doctor step now says it is repo-only (it is not in
-  the npm package — tsup ships `src/index.ts` alone) and shows the
-  `--allow-extension` form. npx-only users are pointed at the popup's green
-  **Connected** dot instead.
+- **README Quickstart + `docs/GETTING-STARTED.md`:** the doctor step is now the
+  npx form with sample output, says to close the AI app first, and explains what
+  each outcome tells you (profile listed → the browser half is fine, so the bug
+  is AI-side). New troubleshooting row for the held-port message.
+- `ROADMAP.md`: the doctor line reflects that it ships in the bin.
+
+## Tests
+
+`apps/server/test/doctor.test.ts` — 12 new tests (73 total across 6 files, all
+passing):
+
+- `cli-options`: port bounds and non-numeric input, extension-id shape, and that
+  the Web Store id is always in the allowed-Origin set.
+- `runDoctor`: reports the bound port, then the waiting line; prints a
+  connecting profile's label/slug/tab count (real WebSocket + `Peer` + hello);
+  `--probe` reads the tab and counts elements; refuses a held port; `stop()` is
+  idempotent and frees the port.
+- CLI routing, via the real binary as a child process: **the no-subcommand MCP
+  path writes nothing to stdout** (a stray line corrupts the transport),
+  `doctor` writes its report to stdout, exits 1 on a held port, and rejects a
+  malformed `--allow-extension` id on stderr with an empty stdout.
 
 ## Verified
 
-- `bun run typecheck` — 7/7 tasks pass.
+- `bun run typecheck` 7/7 · `bun run test` 73 pass, 0 fail · `bun run lint`
+  clean (two pre-existing warnings, neither in touched files).
+- `bun run build` then `node apps/server/dist/index.js doctor --port 21999` —
+  the doctor runs from the tsup bundle, and `--help` lists the subcommand.
 - Rebuilt the extension: `dist/chrome-mv3/offscreen.html` has no
   `<link rel="modulepreload">`, only the module script.
-- `bun run doctor --probe --allow-extension <id>` — confirmed the root script
-  forwards flags through the nested `bun run --cwd`.

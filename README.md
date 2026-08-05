@@ -166,19 +166,27 @@ claude mcp add monkbrowse -- npx -y monkbrowse --allow-extension <your-id>
 
 `bunx` / `pnpm dlx` work in place of `npx`. Every Chrome profile you load the extension into unpacked gets its **own** id — pass each one (`--allow-extension <id1> <id2>`). Keep the npm server and the built extension on the same version; the handshake rejects a wire-protocol mismatch and the popup says which side to update.
 
+To check the id is right before wiring your client, close the AI app and run `npx -y monkbrowse doctor --allow-extension <your-id>` — it prints every profile that connects.
+
 ## Quickstart
 
 After the build and both halves are installed:
 
 1. **Share a tab.** Open the monkbrowse popup and flip the **Share** toggle on a tab. It gets a number (1, 2, 3…). Nothing is visible to the AI until you do this.
-2. **Prove the round-trip.** If you have the repo cloned, run the doctor with `--probe` — a bare server that reports which profiles connect and reads the shared tab back (it is not part of the npm package):
+2. **Prove the round-trip.** Close your AI app first (one process at a time can hold the port), then run the **doctor** — a bare server that speaks no MCP and only prints which profiles connect:
 
    ```bash
-   bun run doctor --probe
-   bun run doctor --probe --allow-extension <your-id>   # unpacked extension
+   npx -y monkbrowse doctor --probe
+   npx -y monkbrowse doctor --probe --allow-extension <your-id>   # unpacked extension
+   bun run doctor --probe                                         # from a clone
    ```
 
-   You should see the connected profile, its slug, and its tab count. Stop it with Ctrl-C before your AI app starts its own server. Installed via `npx`? Skip this — the popup's green **Connected** dot tells you the same thing once your MCP client has the server running.
+   ```
+   ✓ Work  ·  profile "work"  ·  12 tabs
+       ↳ read active tab: "Hacker News" (https://news.ycombinator.com) — 84 elements found
+   ```
+
+   Profile shows up → the browser half is fine, so anything still broken is on the AI side. Nothing shows up → it is the extension, the id allow-list, or the port. Ctrl-C to stop, then start your AI app again.
 3. **Ask your AI.** With your MCP client running:
 
    > "On tab 1, take a snapshot."
@@ -255,7 +263,7 @@ Then point your client at `bun /ABSOLUTE/PATH/apps/server/dist/index.js` and loa
 bun run typecheck          # turbo, all packages + apps (also the isomorphism guard)
 bun run test               # bun test, unit + server integration (no browser needed)
 bun run build              # server → apps/server/dist ; extension → apps/extension/dist/chrome-mv3
-bun run doctor             # bare server that prints which Chrome profiles connect
+bun run doctor             # = monkbrowse doctor; prints which Chrome profiles connect
 bun run dev:server         # bun --watch on the server
 bun run dev:extension      # wxt dev
 bun run package:extension  # wxt zip

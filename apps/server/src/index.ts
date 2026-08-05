@@ -4,7 +4,13 @@ import { program } from "commander";
 import { appConfig } from "@monkbrowse/config/app.config";
 import { mcpConfig } from "@monkbrowse/config/mcp.config";
 
+import {
+  buildAllowedOrigins,
+  parsePortOption,
+  validateExtensionIds,
+} from "./cli-options";
 import { createRole } from "./control/role";
+import { runDoctor } from "./doctor";
 import { debugLog } from "./log";
 import { createMcpServer } from "./mcp";
 import pkg from "../package.json";
@@ -26,6 +32,13 @@ function setupExitWatchdog(cleanup: () => Promise<void>): void {
   });
 }
 
+/** Parse a port option, or exit via stderr so stdout stays MCP-clean. */
+function portOrExit(flag: string, raw: string): number {
+  const parsed = parsePortOption(flag, raw);
+  if ("error" in parsed) program.error(parsed.error);
+  return parsed.port;
+}
+
 program
   .name(appConfig.name)
   .version(pkg.version)
@@ -45,35 +58,16 @@ program
     [] as string[],
   )
   .action(async (opts: { port: string; controlPort: string; allowExtension: string[] }) => {
-    const intOption = (name: string, raw: string, min: number, max: number): number => {
-      const n = Number(raw);
-      if (!Number.isInteger(n) || n < min || n > max) {
-        // program.error prints to stderr and exits — stdout stays MCP-clean.
-        program.error(
-          `Invalid ${name} "${raw}": expected an integer from ${min} to ${max}.`,
-        );
-      }
-      return n;
-    };
-    const extensionPort = intOption("--port", opts.port, 1, 65535);
-    const controlPort = intOption("--control-port", opts.controlPort, 1, 65535);
+    const extensionPort = portOrExit("--port", opts.port);
+    const controlPort = portOrExit("--control-port", opts.controlPort);
     if (extensionPort === controlPort) {
       program.error(
         `--port and --control-port are both ${extensionPort}; they must differ.`,
       );
     }
-    for (const id of opts.allowExtension) {
-      if (!/^[a-p]{32}$/.test(id)) {
-        program.error(
-          `Invalid --allow-extension "${id}": a Chrome extension id is 32 letters a-p.`,
-        );
-      }
-    }
-    const allowedOrigins = new Set(
-      [appConfig.webStoreExtensionId, ...opts.allowExtension].map(
-        (id) => `chrome-extension://${id}`,
-      ),
-    );
+    const idError = validateExtensionIds(opts.allowExtension);
+    if (idError) program.error(idError);
+    const allowedOrigins = buildAllowedOrigins(opts.allowExtension);
 
     // Owner election: first process to bind the control port runs the real
     // server; every other process forwards its session's tool calls to it.
@@ -101,5 +95,42 @@ program
       `[monkbrowse] ready as ${role.mode().toUpperCase()} — extension port :${extensionPort}`,
     );
   });
+
+// `doctor` never speaks MCP: it binds the extension port, prints who connects,
+// and exits on Ctrl-C. Run it with your AI app closed — one process at a time
+// can hold the port.
+program
+  .command("doctor")
+  .description(
+    "Connectivity check: print which Chrome profiles connect (no MCP, no AI involved)",
+  )
+  .option(
+    "--probe",
+    "Also read each profile's active shared tab once, to prove the full round trip",
+  )
+  .action(
+    async (opts: { probe?: boolean }) => {
+      // `--port` and `--allow-extension` are declared on the root command and
+      // mean the same thing here. Redeclaring them on the subcommand would
+      // shadow the root's parsing and silently keep the default.
+      const root = program.opts<{ port: string; allowExtension: string[] }>();
+      const port = portOrExit("--port", root.port);
+      const idError = validateExtensionIds(root.allowExtension);
+      if (idError) program.error(idError);
+
+      const handle = await runDoctor({
+        port,
+        allowedOrigins: buildAllowedOrigins(root.allowExtension),
+        probe: opts.probe === true,
+      });
+      if (!handle.ok) {
+        process.exit(1);
+      }
+      process.on("SIGINT", () => {
+        handle.stop();
+        process.exit(0);
+      });
+    },
+  );
 
 program.parse(process.argv);

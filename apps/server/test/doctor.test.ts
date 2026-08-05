@@ -215,7 +215,12 @@ describe("cli routing", () => {
   function run(
     args: string[],
     killAfterMs?: number,
-  ): Promise<{ code: number | null; stdout: string; stderr: string }> {
+  ): Promise<{
+    code: number | null;
+    signal: NodeJS.Signals | null;
+    stdout: string;
+    stderr: string;
+  }> {
     return new Promise((resolve) => {
       const child = spawn(
         "bun",
@@ -237,21 +242,31 @@ describe("cli routing", () => {
       if (killAfterMs !== undefined) {
         setTimeout(() => child.kill("SIGKILL"), killAfterMs);
       }
-      child.on("close", (code) => resolve({ code, stdout, stderr }));
+      child.on("close", (code, signal) =>
+        resolve({ code, signal, stdout, stderr }),
+      );
     });
   }
 
   test("the MCP server writes nothing to stdout before a request", async () => {
-    const { stdout } = await run(
+    const { signal, stdout, stderr } = await run(
       ["--port", String(nextPort()), "--control-port", String(nextPort())],
       1200,
     );
+    // It must still have been running when the timer fired — a process that
+    // died on startup would trivially have an empty stdout.
+    expect(signal).toBe("SIGKILL");
+    expect(stderr).toContain("[monkbrowse] ready");
     // stdout is the MCP transport: one stray line corrupts the protocol.
     expect(stdout).toBe("");
   });
 
   test("`doctor` prints its report to stdout", async () => {
-    const { stdout } = await run(["doctor", "--port", String(nextPort())], 1200);
+    const { signal, stdout } = await run(
+      ["doctor", "--port", String(nextPort())],
+      1200,
+    );
+    expect(signal).toBe("SIGKILL"); // still listening when we killed it
     expect(stdout).toContain("monkbrowse doctor");
     expect(stdout).toContain("Listening on");
   });

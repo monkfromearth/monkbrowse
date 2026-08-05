@@ -108,6 +108,19 @@ program
     "--probe",
     "Also read each profile's active shared tab once, to prove the full round trip",
   )
+  // --port and --allow-extension belong to the root command, so commander does
+  // not list them here. Spell them out or `doctor --help` looks like it takes
+  // neither.
+  .addHelpText(
+    "after",
+    `
+Also accepted (from the root command):
+  --port <port>              The extension WebSocket port to listen on (default: "${mcpConfig.extensionPort}")
+  --allow-extension <id...>  Extra extension id(s) admitted, e.g. an unpacked build
+
+Example:
+  ${appConfig.name} doctor --probe --allow-extension abcdefghijklmnopabcdefghijklmnop`,
+  )
   .action(
     async (opts: { probe?: boolean }) => {
       // `--port` and `--allow-extension` are declared on the root command and

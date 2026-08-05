@@ -44,12 +44,18 @@ export interface DoctorHandle {
 
 const DEFAULT_POLL_MS = 500;
 
-/** Resolve true if nothing is listening on host:port right now. */
-function isPortFree(host: string, port: number): Promise<boolean> {
+/**
+ * Try to bind host:port. Resolves null when it is free, otherwise the errno
+ * ("EADDRINUSE", "EACCES", …) — a busy port and an unusable one need different
+ * advice, so the code is kept rather than flattened to a boolean.
+ */
+function bindError(host: string, port: number): Promise<string | null> {
   return new Promise((resolve) => {
     const probe = createServer();
-    probe.once("error", () => resolve(false));
-    probe.once("listening", () => probe.close(() => resolve(true)));
+    probe.once("error", (err: NodeJS.ErrnoException) =>
+      resolve(err.code ?? err.message),
+    );
+    probe.once("listening", () => probe.close(() => resolve(null)));
     probe.listen(port, host);
   });
 }
@@ -64,19 +70,27 @@ export async function runDoctor(opts: DoctorOptions): Promise<DoctorHandle> {
   const out = opts.write ?? ((line: string) => console.log(line));
   const line = "─".repeat(48);
 
-  const portTaken = (): DoctorHandle => {
+  const cannotBind = (code: string): DoctorHandle => {
     out(`\n${line}`);
     out("  monkbrowse doctor");
-    out(`  Port ${host}:${port} is already in use.`);
-    out("");
-    out("  Something else is holding the extension port — almost always a");
-    out("  monkbrowse server your AI app started. Quit that app (or stop the");
-    out("  server) and run the doctor again; only one can hold the port.");
+    if (code === "EADDRINUSE") {
+      out(`  Port ${host}:${port} is already in use.`);
+      out("");
+      out("  Something else is holding the extension port — almost always a");
+      out("  monkbrowse server your AI app started. Quit that app (or stop the");
+      out("  server) and run the doctor again; only one can hold the port.");
+    } else {
+      out(`  Cannot listen on ${host}:${port} — ${code}.`);
+      out("");
+      out("  The port could not be bound at all (a permission or address");
+      out("  problem, not a rival server). Try a different --port.");
+    }
     out(`${line}\n`);
     return { ok: false, stop: () => {} };
   };
 
-  if (!(await isPortFree(host, port))) return portTaken();
+  const preflight = await bindError(host, port);
+  if (preflight) return cannotBind(preflight);
 
   const registry = new ConnectionRegistry(port, "doctor");
   const listeners = await startListeners(
@@ -85,10 +99,10 @@ export async function runDoctor(opts: DoctorOptions): Promise<DoctorHandle> {
     host,
     opts.allowedOrigins,
   );
-  // Lost a race between the free-port check and the bind.
+  // Lost a race between the preflight bind and the real one.
   if (!listeners.server) {
     listeners.close();
-    return portTaken();
+    return cannotBind("EADDRINUSE");
   }
 
   const probed = new Set<string>();

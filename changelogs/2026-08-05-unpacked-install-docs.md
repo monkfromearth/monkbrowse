@@ -84,6 +84,24 @@ passing):
   `doctor` writes its report to stdout, exits 1 on a held port, and rejects a
   malformed `--allow-extension` id on stderr with an empty stdout.
 
+## Review
+
+CodeRabbit (`coderabbit review --agent --base main`): 4 minor, no majors or
+criticals. Three fixed:
+
+- The doctor flattened every bind failure to "port in use". It now keeps the
+  errno and only says that for `EADDRINUSE`; anything else (a permission or
+  address problem) gets its own message.
+- README claimed each Chrome profile's unpacked load gets its own id. Wrong —
+  the id comes from the **folder path**, so the same `dist/chrome-mv3` in two
+  profiles shares one id. Corrected.
+- The stdout-cleanliness test now asserts the child was killed by the timer
+  (`SIGKILL`) and had logged `[monkbrowse] ready`; a process that died on
+  startup would otherwise pass with a trivially empty stdout.
+
+Skipped: range-validating `pollIntervalMs`. It is an internal test seam, not a
+user-facing flag, and no caller can reach it from the CLI.
+
 ## Verified
 
 - `bun run typecheck` 7/7 · `bun run test` 73 pass, 0 fail · `bun run lint`

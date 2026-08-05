@@ -164,7 +164,7 @@ claude mcp add monkbrowse -- npx -y monkbrowse --allow-extension <your-id>
 }
 ```
 
-`bunx` / `pnpm dlx` work in place of `npx`. Every Chrome profile you load the extension into unpacked gets its **own** id — pass each one (`--allow-extension <id1> <id2>`). Keep the npm server and the built extension on the same version; the handshake rejects a wire-protocol mismatch and the popup says which side to update.
+`bunx` / `pnpm dlx` work in place of `npx`. An unpacked id is derived from the **folder** it was loaded from, so loading the same `dist/chrome-mv3` into several Chrome profiles reuses one id — but a second copy at a different path gets a different one. Check `chrome://extensions` in each profile and pass every distinct id (`--allow-extension <id1> <id2>`). Keep the npm server and the built extension on the same version; the handshake rejects a wire-protocol mismatch and the popup says which side to update.
 
 To check the id is right before wiring your client, close the AI app and run `npx -y monkbrowse doctor --allow-extension <your-id>` — it prints every profile that connects.
 

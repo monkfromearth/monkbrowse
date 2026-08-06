@@ -5,9 +5,11 @@
  *   bun scripts/e2e-chrome.mjs
  *
  * What it proves, end to end, with no mocks anywhere:
- *   1. A disposable Chrome loads dist/chrome-mv3 (to learn its unpacked id).
- *   2. Two `node dist/index.js` processes (--allow-extension <id>) elect
- *      owner + forwarder.
+ *   1. A disposable Chrome loads dist/chrome-mv3 and is assigned the id that
+ *      `manifest.key` pins (asserted against appConfig.unpackedExtensionId).
+ *   2. Two `node dist/index.js` processes — with NO --allow-extension flag —
+ *      elect owner + forwarder, proving the shipped allow-list admits an
+ *      unpacked build out of the box.
  *   3. We drive the REAL popup UI over the DevTools protocol: Save &
  *      reconnect, Share all. The offscreen socket connects to :9222; MCP tool
  *      calls over real stdio work from BOTH sessions.
@@ -28,6 +30,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
+import { appConfig } from "../packages/config/src/app.config.ts";
 
 const ROOT = new URL("..", import.meta.url).pathname;
 const BIN = join(ROOT, "apps/server/dist/index.js");
@@ -104,18 +108,13 @@ async function until(cond, what, ms = 15000, step = 100) {
 }
 
 // ---------- MCP-over-stdio client ----------
-function startServer(name, extId) {
+// No --allow-extension on purpose: the unpacked build's id is pinned by
+// `manifest.key`, so the shipped default allow-list must already admit it.
+// Passing the flag here would hide a regression in exactly that promise.
+function startServer(name) {
   const child = spawn(
     "node",
-    [
-      BIN,
-      "--port",
-      String(PORT),
-      "--control-port",
-      String(CONTROL),
-      "--allow-extension",
-      extId,
-    ],
+    [BIN, "--port", String(PORT), "--control-port", String(CONTROL)],
     { stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, HOME: SCRATCH_HOME } },
   );
   const p = { child, name, stderr: "", buf: "", nextId: 10, pending: new Map() };
@@ -299,15 +298,23 @@ console.log("— monkbrowse full-stack e2e —\n");
 await assertPortFree(PORT);
 await assertPortFree(CONTROL);
 
-// 1. Real Chrome first: the unpacked extension's id feeds the allow-list.
+// 1. Real Chrome first. The id must be the one `manifest.key` pins — that is
+//    what lets the server allow-list it without being told.
 const chrome = await startChrome();
-ok(`Chrome launched headless with extension ${chrome.extId}`);
+if (chrome.extId !== appConfig.unpackedExtensionId) {
+  fail(
+    `Chrome assigned ${chrome.extId}, but appConfig.unpackedExtensionId is ` +
+      `${appConfig.unpackedExtensionId}. The manifest key and the allow-list have ` +
+      `drifted apart, so a fresh clone will be refused.`,
+  );
+}
+ok(`Chrome launched headless with extension ${chrome.extId} (pinned id)`);
 
-// 2. Election with real binaries, admitting the unpacked build
-const owner = startServer("A", chrome.extId);
+// 2. Election with real binaries — and NO --allow-extension flag.
+const owner = startServer("A");
 await until(() => owner.stderr.includes("ready as OWNER"), "server A = OWNER");
 ok("server A up as OWNER (real node dist bin)");
-const fwd = startServer("B", chrome.extId);
+const fwd = startServer("B");
 await until(() => fwd.stderr.includes("ready as FORWARDER"), "server B = FORWARDER");
 ok("server B up as FORWARDER");
 await owner.init();

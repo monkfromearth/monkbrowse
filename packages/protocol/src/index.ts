@@ -29,5 +29,9 @@ export {
   type CallTool,
   CallToolResultSchema,
   type CallToolResult,
+  RefusedOriginSchema,
+  type RefusedOrigin,
+  StatusReportSchema,
+  type StatusReport,
   FWD,
 } from "./control";

@@ -46,15 +46,26 @@ export function validateExtensionIds(ids: readonly string[]): string | null {
 
 /**
  * The exact set of `chrome-extension://<id>` Origins admitted on the extension
- * port. The Web Store build is always allowed; unpacked builds have
- * path-derived ids, so they are named with `--allow-extension`.
+ * port.
+ *
+ * Two ids are always allowed: the Web Store build, and the pinned id every
+ * unpacked build of this repo gets (`appConfig.unpackedExtensionKey` fixes it,
+ * so it is knowable ahead of time). `--allow-extension` remains for anything
+ * else — a fork, a build with its own `key`, or a manifest edited by hand.
+ *
+ * What is deliberately NOT allowed is any non-extension Origin. A web page can
+ * open a WebSocket to 127.0.0.1 and there is no CORS preflight to stop it, so
+ * this check is the only thing standing between a page you visit and full
+ * control of your logged-in browser.
  */
 export function buildAllowedOrigins(
   extraIds: readonly string[],
 ): ReadonlySet<string> {
   return new Set(
-    [appConfig.webStoreExtensionId, ...extraIds].map(
-      (id) => `chrome-extension://${id}`,
-    ),
+    [
+      appConfig.webStoreExtensionId,
+      appConfig.unpackedExtensionId,
+      ...extraIds,
+    ].map((id) => `chrome-extension://${id}`),
   );
 }

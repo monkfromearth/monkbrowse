@@ -19,7 +19,7 @@
     },
     "apps/extension": {
       "name": "@monkbrowse/extension",
-      "version": "0.2.0",
+      "version": "0.3.1",
       "dependencies": {
         "@monkbrowse/config": "workspace:*",
         "@monkbrowse/messaging": "workspace:*",
@@ -37,7 +37,7 @@
     },
     "apps/server": {
       "name": "monkbrowse",
-      "version": "0.2.0",
+      "version": "0.3.1",
       "bin": {
         "monkbrowse": "dist/index.js",
       },

@@ -32,7 +32,7 @@ Install monkbrowse from the **[Chrome Web Store](https://chromewebstore.google.c
 
 > Each Chrome profile is its own world, so install the extension in each profile you want the AI to reach.
 
-> **Running an unpacked/dev build?** The server only accepts allow-listed extension ids (the Web Store id by default). Unpacked builds get a path-derived id, so start the server with `--allow-extension <your-id>` (the id shown on `chrome://extensions`).
+> **Running an unpacked/dev build?** Nothing to configure. The manifest pins a `key`, so every unpacked build of this repo gets the id `ihmmmpgoddmkefjpenoiilcfgipnmggp`, which the server allow-lists alongside the Web Store id. Only a **fork** with its own `key` needs `--allow-extension <id>`.
 
 > **A server must be running for it to connect.** The extension alone connects
 > to nothing. Your MCP client starts the server when it launches — but to check
@@ -40,15 +40,16 @@ Install monkbrowse from the **[Chrome Web Store](https://chromewebstore.google.c
 
 ## Quick check — is the extension connecting?
 
-Run the **doctor** — a bare server that speaks no MCP and just prints who
-connects. Close your AI app first: only one process at a time can hold the
-extension port, and the doctor exits with a plain message if it is taken.
+Run the **doctor**. You do **not** have to quit your AI app: if a monkbrowse
+server already owns the extension port, the doctor attaches to it over the
+control port and reports what *that* server sees. If nothing owns the port, it
+binds the port itself and reports directly.
 
 ```bash
 npx -y monkbrowse doctor                                # installed from npm
-npx -y monkbrowse doctor --allow-extension <your-id>    # unpacked build
 npx -y monkbrowse doctor --probe                        # also read the shared tab
 bun run doctor                                          # from a clone
+npx -y monkbrowse doctor --allow-extension <id>         # a fork with its own key
 ```
 
 Load the extension, and you should see:
@@ -56,6 +57,22 @@ Load the extension, and you should see:
 ```
   [time] connected profiles:
       ✓ Work  ·  profile "work"  ·  12 tabs
+```
+
+If instead the extension is being **refused**, the doctor says so and prints the
+exact flag that admits it — this is by far the most common cause of "it just
+won't connect" with an unpacked build:
+
+```
+  ✗ 4 connection attempts REFUSED — the extension is not on the allow-list:
+      chrome-extension://lkpfocmepjhemnadbjedplnemafeabif  ×4
+
+    THIS IS WHY NOTHING CONNECTS.
+
+    A monkbrowse build (Web Store or `bun run build` + Load unpacked) is trusted
+    automatically, so this one is from elsewhere: a build predating the pinned
+    manifest key, a fork, or a copy with its own key. Admit it explicitly.
+    ...
 ```
 
 With `--probe` it goes one step further and reads the active shared tab once,
@@ -67,9 +84,10 @@ just the handshake:
 ```
 
 If you see that, the browser half works — any remaining issue is on the MCP
-side (server not launched by your client, or a tool call). If you *don't*, open
-the extension's **offscreen** console (Step "Troubleshooting" below) to see why.
-Stop the doctor with Ctrl-C before starting your MCP client.
+side (server not launched by your client, or a tool call). If you see neither a
+profile nor a refusal, nothing is reaching the port at all: open the extension's
+**offscreen** console (Step "Troubleshooting" below) to see why. Ctrl-C stops
+the doctor; if it bound the port itself, stop it before starting your MCP client.
 
 Then, with your MCP client running, ask your AI to run `browser_list_tabs`.
 
@@ -103,9 +121,9 @@ Ask the AI (or use the MCP Inspector: `bun run --cwd apps/server inspector`):
 
 | Symptom | Cause / fix |
 |---|---|
-| "No browser profile is connected" | The extension isn't connected. Open its popup — the status dot should be green **Connected**; if not, check your MCP client is running (it launches the server). To see which half is at fault, close the client and run `npx -y monkbrowse doctor`. |
-| Doctor says the port is already in use | Something else holds `:9222` — almost always a monkbrowse server your AI app started. Quit that app and re-run. |
-| Unpacked build never connects | The server only accepts allow-listed extension ids, and unpacked ids are path-derived. Start it with `--allow-extension <your-id>`. |
+| "No browser profile is connected" | The extension isn't connected. Open its popup — the status dot should be green **Connected**; if not, check your MCP client is running (it launches the server). Run `npx -y monkbrowse doctor` to see which half is at fault — you can leave the client running. |
+| Doctor says it "could not ask" the process on `:9222` | Whatever holds `:9222` is **not** a monkbrowse server (often a `chrome --remote-debugging-port` or a VM port forward). Identify it with `lsof -nP -iTCP:9222 -sTCP:LISTEN`, or move monkbrowse with `--port`. |
+| Unpacked build never connects | A current build of this repo is allow-listed by default, so this is an older build (predating the pinned manifest `key`) or a fork with its own. Rebuild, or run `npx -y monkbrowse doctor` — it names the id and prints the `--allow-extension` flag to add to your MCP config. |
 | Popup says "update the extension" / "update the server" | Version mismatch across the wire (`protocol` check). Update the named side — `npx monkbrowse@latest` for the server, Web Store auto-update (or rebuild) for the extension. |
 | Tool hangs then times out | The target tab is a `chrome://` / Web Store page (Chrome blocks scripting there), or the service worker was asleep — retry; it reconnects. |
 | Badge flips on/off | Normal MV3 service-worker cycling; the offscreen socket + alarm reconnect keep it alive. Persistent flapping → check a server is running. |

@@ -60,8 +60,47 @@ export const CallToolResultSchema = z.object({
 });
 export type CallToolResult = z.infer<typeof CallToolResultSchema>;
 
+/**
+ * A `chrome-extension://<id>` Origin the owner turned away at the extension
+ * port, with how often. This is the doctor's whole reason for existing: the
+ * refusal happens inside the owner's process, so without it the diagnosis is
+ * invisible to anyone who did not tail the owner's stderr.
+ */
+export const RefusedOriginSchema = z.object({
+  /** The rejected Origin header, verbatim. `null` when none was sent. */
+  origin: z.string().nullable(),
+  /** How many sockets from this Origin were dropped. */
+  count: z.number(),
+  /** Epoch ms of the most recent refusal. */
+  lastAt: z.number(),
+});
+export type RefusedOrigin = z.infer<typeof RefusedOriginSchema>;
+
+/** What the owner reports about itself when a doctor asks. */
+export const StatusReportSchema = z.object({
+  version: z.string(),
+  /** The owner's pid, so the user can identify (or kill) the right process. */
+  pid: z.number(),
+  extensionPort: z.number(),
+  /** False when even the owner lost the extension port to a third process. */
+  extensionPortBound: z.boolean(),
+  /** Extension ids the owner admits, as full `chrome-extension://<id>` Origins. */
+  allowedOrigins: z.array(z.string()),
+  profiles: z.array(
+    z.object({
+      profileId: z.string(),
+      slug: z.string(),
+      label: z.string(),
+      tabCount: z.number(),
+    }),
+  ),
+  refusedOrigins: z.array(RefusedOriginSchema),
+});
+export type StatusReport = z.infer<typeof StatusReportSchema>;
+
 /** Request type names on the control wire. */
 export const FWD = {
   hello: "fwd_hello",
   callTool: "call_tool",
+  status: "status",
 } as const;

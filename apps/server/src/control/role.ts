@@ -1,8 +1,3 @@
-import { randomBytes, timingSafeEqual } from "node:crypto";
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { dirname, join } from "node:path";
-
 import { WebSocket, WebSocketServer } from "ws";
 
 import { mcpConfig } from "@monkbrowse/config/mcp.config";
@@ -14,15 +9,23 @@ import {
   FWD,
   FwdHelloAckSchema,
   FwdHelloSchema,
+  type StatusReport,
 } from "@monkbrowse/protocol";
 import { backoffDelay } from "@monkbrowse/utils";
 
 import { debugLog } from "../log";
 import { TargetQueueManager } from "../queue";
+import { RefusalLog } from "../refusals";
 import { ConnectionRegistry } from "../registry";
 import { type ToolContext, type ToolResult, toolHandlers } from "../tools";
 import { wsToPeerSocket } from "../ws-adapter";
 import { type Listeners, startListeners } from "../ws-server";
+import {
+  defaultTokenPath,
+  readControlToken,
+  tokenMatches,
+  writeControlToken,
+} from "./token";
 
 /**
  * Owner election. Every monkbrowse process races to bind the control port:
@@ -86,43 +89,6 @@ async function runLocalTool(
   }
 }
 
-// --- control token: proves a client is a same-user native process ---
-// Web pages can open WebSockets to 127.0.0.1 but cannot read files; the
-// forwarder echoes the file's contents in fwd_hello.
-
-function defaultTokenPath(): string {
-  return join(homedir(), ".monkbrowse", "control-token");
-}
-
-/** Mint a fresh token and persist it for forwarders to read. */
-function writeControlToken(path: string): string {
-  const token = randomBytes(32).toString("hex");
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  writeFileSync(path, token, { mode: 0o600 });
-  // The mode option only applies on create; re-tighten an existing file.
-  try {
-    chmodSync(path, 0o600);
-  } catch {
-    // best-effort (e.g. Windows)
-  }
-  return token;
-}
-
-function readControlToken(path: string): string | null {
-  try {
-    return readFileSync(path, "utf8").trim();
-  } catch {
-    return null;
-  }
-}
-
-/** Constant-time token check (a cross-user prober must learn nothing from timing). */
-function tokenMatches(presented: string, expected: string): boolean {
-  const a = Buffer.from(presented);
-  const b = Buffer.from(expected);
-  return a.length === b.length && timingSafeEqual(a, b);
-}
-
 interface OwnerRuntime {
   ctx: ToolContext;
   close(): Promise<void>;
@@ -163,6 +129,28 @@ function bindControlPort(
   });
 }
 
+/** Snapshot of what the owner currently sees, for a `status` request. */
+function buildStatusReport(
+  ctx: ToolContext,
+  opts: ResolvedOptions,
+  refusals: RefusalLog,
+): StatusReport {
+  return {
+    version: opts.version,
+    pid: process.pid,
+    extensionPort: opts.extensionPort,
+    extensionPortBound: ctx.registry.isExtensionPortBound(),
+    allowedOrigins: [...opts.allowedOrigins],
+    profiles: ctx.registry.listConnected().map((c) => ({
+      profileId: c.profileId,
+      slug: c.slug,
+      label: c.label,
+      tabCount: c.tabs.size,
+    })),
+    refusedOrigins: refusals.list(),
+  };
+}
+
 /** Serve one control-port client: gate on origin + token + hello, then run its tool calls. */
 function serveControlClient(
   ws: WebSocket,
@@ -170,6 +158,7 @@ function serveControlClient(
   ctx: ToolContext,
   version: string,
   token: string,
+  status: () => StatusReport,
 ): void {
   // A browser context always sends an Origin header; native monkbrowse
   // processes never do. Web pages can open WebSockets to 127.0.0.1, and this
@@ -221,6 +210,13 @@ function serveControlClient(
         const { name, args } = CallToolSchema.parse(payload);
         return await runLocalTool(ctx, name, args);
       }
+      // Read-only, but still gated: it names the user's profiles.
+      if (type === FWD.status) {
+        if (!authed) {
+          throw new Error("Not authorized: complete fwd_hello first");
+        }
+        return status();
+      }
       throw new Error(`Unknown control request "${type}"`);
     },
   });
@@ -235,6 +231,10 @@ async function tryStartOwner(opts: ResolvedOptions): Promise<OwnerRuntime | null
   const registry = new ConnectionRegistry(opts.extensionPort, opts.version);
   const queue = new TargetQueueManager();
   const ctx: ToolContext = { registry, queue };
+  // Refusals happen deep inside the listener and are otherwise invisible: this
+  // process's stderr goes to the AI app, not the user. Keep them so `doctor`
+  // can ask for them over the control port while this server keeps running.
+  const refusals = new RefusalLog();
   let listeners: Listeners;
   let token: string;
   try {
@@ -244,6 +244,8 @@ async function tryStartOwner(opts: ResolvedOptions): Promise<OwnerRuntime | null
       opts.extensionPort,
       opts.host,
       opts.allowedOrigins,
+      undefined,
+      (origin) => refusals.record(origin),
     );
   } catch (err) {
     // Owner startup failed after winning the bind. Release the control port
@@ -260,7 +262,9 @@ async function tryStartOwner(opts: ResolvedOptions): Promise<OwnerRuntime | null
   wss.on(
     "connection",
     (ws: WebSocket, req: { headers: Record<string, unknown> }) =>
-      serveControlClient(ws, req, ctx, opts.version, token),
+      serveControlClient(ws, req, ctx, opts.version, token, () =>
+        buildStatusReport(ctx, opts, refusals),
+      ),
   );
   debugLog(`[control] OWNER on ${opts.host}:${opts.controlPort}`);
   return {

@@ -147,10 +147,10 @@ git clone https://github.com/monkfromearth/monkbrowse && cd monkbrowse
 bun install && bun run build          # → apps/extension/dist/chrome-mv3
 ```
 
-Then `chrome://extensions` → **Developer mode** → **Load unpacked** → pick `apps/extension/dist/chrome-mv3`, and copy the **ID** Chrome shows on the card. Point your client at the published server with that id:
+Then `chrome://extensions` → **Developer mode** → **Load unpacked** → pick `apps/extension/dist/chrome-mv3`. No flags needed — the manifest pins a `key`, so every unpacked build of this repo gets the same id (`ihmmmpgoddmkefjpenoiilcfgipnmggp`) and the server allow-lists it out of the box:
 
 ```bash
-claude mcp add monkbrowse -- npx -y monkbrowse --allow-extension <your-id>
+claude mcp add monkbrowse -- npx -y monkbrowse
 ```
 
 ```json
@@ -158,27 +158,29 @@ claude mcp add monkbrowse -- npx -y monkbrowse --allow-extension <your-id>
   "mcpServers": {
     "monkbrowse": {
       "command": "npx",
-      "args": ["-y", "monkbrowse", "--allow-extension", "<your-id>"]
+      "args": ["-y", "monkbrowse"]
     }
   }
 }
 ```
 
-`bunx` / `pnpm dlx` work in place of `npx`. An unpacked id is derived from the **folder** it was loaded from, so loading the same `dist/chrome-mv3` into several Chrome profiles reuses one id — but a second copy at a different path gets a different one. Check `chrome://extensions` in each profile and pass every distinct id (`--allow-extension <id1> <id2>`). The two halves do not have to share a package version — the handshake compares a **wire-protocol** number, not `0.3.x`. If they ever disagree the connection is rejected and the popup names the side to update.
+`bunx` / `pnpm dlx` work in place of `npx`. That pinned id is distinct from the Web Store id, so a dev build and the published extension can be installed side by side. If you build a **fork** with its own `key` (or run a build older than the pinned one), pass its id with `--allow-extension <id...>` — that flag is now the exception, not the routine.
 
-To check the id is right before wiring your client, close the AI app and run `npx -y monkbrowse doctor --allow-extension <your-id>` — it prints every profile that connects.
+The two halves do not have to share a package version — the handshake compares a **wire-protocol** number, not `0.3.x`. If they ever disagree the connection is rejected and the popup names the side to update.
+
+Something still not connecting? Run `npx -y monkbrowse doctor` — if the extension is being refused it names the exact id it saw and prints the flag that admits it. You do not need to quit your AI app first.
 
 ## Quickstart
 
 After the build and both halves are installed:
 
 1. **Share a tab.** Open the monkbrowse popup and flip the **Share** toggle on a tab. It gets a number (1, 2, 3…). Nothing is visible to the AI until you do this.
-2. **Prove the round-trip.** Close your AI app first (one process at a time can hold the port), then run the **doctor** — a bare server that speaks no MCP and only prints which profiles connect:
+2. **Prove the round-trip.** Run the **doctor**. It speaks no MCP; it either binds the extension port itself or, if your AI app's server already owns it, attaches to that server and reports what it sees — so you can leave the app running:
 
    ```bash
    npx -y monkbrowse doctor --probe
-   npx -y monkbrowse doctor --probe --allow-extension <your-id>   # unpacked extension
    bun run doctor --probe                                         # from a clone
+   npx -y monkbrowse doctor --probe --allow-extension <id>        # a fork with its own key
    ```
 
    ```
@@ -186,7 +188,7 @@ After the build and both halves are installed:
        ↳ read active tab: "Hacker News" (https://news.ycombinator.com) — 84 elements found
    ```
 
-   Profile shows up → the browser half is fine, so anything still broken is on the AI side. Nothing shows up → it is the extension, the id allow-list, or the port. Ctrl-C to stop, then start your AI app again.
+   Profile shows up → the browser half is fine, so anything still broken is on the AI side. A **`✗ … REFUSED`** block instead → the extension id isn't allow-listed, and the doctor prints the exact `--allow-extension` flag to fix it. Neither → nothing is reaching the port at all.
 3. **Ask your AI.** With your MCP client running:
 
    > "On tab 1, take a snapshot."

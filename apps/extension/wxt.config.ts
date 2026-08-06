@@ -1,9 +1,25 @@
 import { defineConfig } from "wxt";
 
+import { appConfig } from "@monkbrowse/config/app.config";
+
+/**
+ * `manifest.key` pins the id Chrome assigns an unpacked build (without it the
+ * id comes from the folder path, so every clone gets a different one and the
+ * server's allow-list cannot know it in advance).
+ *
+ * It must NOT ship in the Web Store zip: that build's id comes from the store's
+ * own signing key, and a conflicting `key` would be rejected on upload. The
+ * `package` script sets MONKBROWSE_STORE_BUILD=1 to strip it.
+ */
+const storeBuild = process.env.MONKBROWSE_STORE_BUILD === "1";
+
 // https://wxt.dev/api/config.html
 export default defineConfig({
   // Build into dist/ (dist/chrome-mv3, dist/*.zip) to match the server's dist/.
-  outDir: "dist",
+  // The store build gets its own directory: `wxt zip` rebuilds before zipping,
+  // so sharing one would leave the local unpacked dir stripped of its `key`
+  // (and therefore off the allow-list) after every packaging run.
+  outDir: storeBuild ? "dist-store" : "dist",
   // Vite emits `<link rel="modulepreload" crossorigin>` for shared chunks. On an
   // extension page Chrome treats that crossorigin request as a different world
   // than the module import, so the preload is discarded and logged as an error
@@ -17,6 +33,7 @@ export default defineConfig({
     name: "Monkbrowse",
     description:
       "Automate your logged-in Chrome from any MCP client — every profile, many tabs, zero setup.",
+    ...(storeBuild ? {} : { key: appConfig.unpackedExtensionKey }),
     permissions: [
       "tabs",
       "scripting",

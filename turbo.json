@@ -4,7 +4,8 @@
   "tasks": {
     "build": {
       "dependsOn": ["^build", "prepare"],
-      "outputs": ["dist/**", ".wxt/**", ".vitepress/dist/**"]
+      "outputs": ["dist/**", ".wxt/**", ".vitepress/dist/**"],
+      "env": ["MONKBROWSE_STORE_BUILD"]
     },
     "prepare": {
       "cache": false
@@ -26,7 +27,8 @@
     },
     "package": {
       "dependsOn": ["build"],
-      "outputs": ["dist/*.zip"]
+      "outputs": ["dist-store/*.zip"],
+      "env": ["MONKBROWSE_STORE_BUILD"]
     }
   }
 }

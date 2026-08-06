@@ -8,7 +8,7 @@
     "test": "bun test",
     "dev": "wxt",
     "build": "wxt build",
-    "package": "wxt zip",
+    "package": "MONKBROWSE_STORE_BUILD=1 wxt zip",
     "prepare": "wxt prepare",
     "typecheck": "tsc --noEmit"
   },

@@ -96,13 +96,14 @@ program
     );
   });
 
-// `doctor` never speaks MCP: it binds the extension port, prints who connects,
-// and exits on Ctrl-C. Run it with your AI app closed — one process at a time
-// can hold the port.
+// `doctor` never speaks MCP. If nothing holds the extension port it binds it
+// and reports who connects (and who is refused); if a monkbrowse server already
+// owns it, it attaches over the control port and reports what that server sees.
+// Either way you do not have to quit your AI app.
 program
   .command("doctor")
   .description(
-    "Connectivity check: print which Chrome profiles connect (no MCP, no AI involved)",
+    "Connectivity check: report which Chrome profiles connect, and why any are refused",
   )
   .option(
     "--probe",
@@ -115,7 +116,8 @@ program
     "after",
     `
 Also accepted (from the root command):
-  --port <port>              The extension WebSocket port to listen on (default: "${mcpConfig.extensionPort}")
+  --port <port>              The extension WebSocket port (default: "${mcpConfig.extensionPort}")
+  --control-port <port>      Where a running server is reached (default: "${mcpConfig.controlPort}")
   --allow-extension <id...>  Extra extension id(s) admitted, e.g. an unpacked build
 
 Example:
@@ -123,16 +125,23 @@ Example:
   )
   .action(
     async (opts: { probe?: boolean }) => {
-      // `--port` and `--allow-extension` are declared on the root command and
-      // mean the same thing here. Redeclaring them on the subcommand would
-      // shadow the root's parsing and silently keep the default.
-      const root = program.opts<{ port: string; allowExtension: string[] }>();
+      // `--port`, `--control-port` and `--allow-extension` are declared on the
+      // root command and mean the same thing here. Redeclaring them on the
+      // subcommand would shadow the root's parsing and keep the default.
+      const root = program.opts<{
+        port: string;
+        controlPort: string;
+        allowExtension: string[];
+      }>();
       const port = portOrExit("--port", root.port);
+      const controlPort = portOrExit("--control-port", root.controlPort);
       const idError = validateExtensionIds(root.allowExtension);
       if (idError) program.error(idError);
 
       const handle = await runDoctor({
         port,
+        controlPort,
+        version: pkg.version,
         allowedOrigins: buildAllowedOrigins(root.allowExtension),
         probe: opts.probe === true,
       });

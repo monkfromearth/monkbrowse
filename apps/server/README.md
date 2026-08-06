@@ -129,11 +129,13 @@ npx -y monkbrowse --allow-extension <id-from-chrome://extensions>
 
 ## Check the connection
 
-Something not working? Close your AI app (only one process can hold the port) and run the doctor — a bare server that speaks no MCP and just prints which Chrome profiles connect:
+Something not working? Run the doctor — it speaks no MCP and just reports which Chrome profiles connect, and which are **refused**. Leave your AI app running: if its server owns the extension port, the doctor attaches over the control port instead of fighting for it.
 
 ```bash
 npx -y monkbrowse doctor [--probe] [--allow-extension <id>...]
 ```
+
+`--allow-extension` is only needed for a fork with its own manifest `key`: the Web Store build and any unpacked build of this repo are allow-listed by default.
 
 ```
 ✓ Work  ·  profile "work"  ·  12 tabs

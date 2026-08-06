@@ -51,7 +51,9 @@ export interface Listeners {
  * `allowedOrigins` is the exact set of `chrome-extension://<id>` Origins
  * admitted — web pages can open WebSockets to 127.0.0.1, and an arbitrary
  * extension must not get a free pass either, so anything else is dropped
- * before the handshake.
+ * before the handshake. Every refusal is reported to `onRefusedOrigin`: it is
+ * the likeliest cause of "the extension won't connect", and a stderr line
+ * alone never reaches the user (the AI app swallows the server's stderr).
  */
 export async function startListeners(
   registry: ConnectionRegistry,
@@ -59,6 +61,7 @@ export async function startListeners(
   host: string = mcpConfig.host,
   allowedOrigins: ReadonlySet<string>,
   rebindIntervalMs: number = REBIND_INTERVAL_MS,
+  onRefusedOrigin?: (origin: string | undefined) => void,
 ): Promise<Listeners> {
   let wss: WebSocketServer | null = null;
   let closed = false;
@@ -70,7 +73,11 @@ export async function startListeners(
     server.on("connection", (ws, req) => {
       const origin = req.headers.origin;
       if (typeof origin !== "string" || !allowedOrigins.has(origin)) {
-        debugLog(`[ws] refused connection with origin ${String(origin)}`);
+        onRefusedOrigin?.(typeof origin === "string" ? origin : undefined);
+        debugLog(
+          `[ws] REFUSED a connection from ${origin ?? "(no Origin header)"} — not on the extension allow-list. ` +
+            `If that is your unpacked monkbrowse build, restart with --allow-extension <id>, or run "monkbrowse doctor" for the exact command.`,
+        );
         ws.close();
         return;
       }

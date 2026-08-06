@@ -74,6 +74,10 @@ export class ConnectionRegistry {
     this.extensionPortBound = bound;
   }
 
+  isExtensionPortBound(): boolean {
+    return this.extensionPortBound;
+  }
+
   listConnected(): ProfileConnection[] {
     return [...this.byProfileId.values()].filter(
       (c) => c.status === "connected",

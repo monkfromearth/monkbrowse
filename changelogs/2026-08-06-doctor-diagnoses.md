@@ -2,17 +2,25 @@
 
 Branch: `2026-08-06-doctor-diagnoses`.
 
-> ## ⚠️ TO PUBLISH: npm only. The Web Store does NOT need a release.
+> ## ⚠️ TO PUBLISH: npm only, at `0.4.0`. The Web Store does NOT need a release.
 >
-> **npm (`monkbrowse`) — REQUIRED. Bump the version first; `0.3.1` is already
-> published.** Only this build allow-lists the pinned unpacked id and answers the
-> doctor's `status` request.
+> Both halves are bumped `0.3.1` → **`0.4.0`** and the tree is publish-ready.
+>
+> ```bash
+> bun run build                       # dist/index.js, ready to ship
+> cd apps/server && npm publish       # prepublishOnly re-runs tsup
+> ```
+>
+> **npm (`monkbrowse`) — REQUIRED.** Only this build allow-lists the pinned
+> unpacked id and answers the doctor's `status` request. Minor, not patch: new
+> capability (`FWD.status`, the attach mode) plus a change to the unpacked
+> extension's identity.
 >
 > **Chrome Web Store — NOT required.** No extension *source* changed here. The
 > only edits are build config (`wxt.config.ts`, `package.json`), and `key` is
 > stripped from the store zip — verified: the store manifest is byte-identical to
-> the previous build. The published extension's id is unchanged, so store users
-> are unaffected either way.
+> the previous build apart from the version field. The published extension's id is
+> unchanged, so store users are unaffected either way.
 >
 > Compatibility, since `PROTOCOL_VERSION` is **unchanged** (still `1`) and the
 > handshake's "update the extension / update the server" rejection therefore will

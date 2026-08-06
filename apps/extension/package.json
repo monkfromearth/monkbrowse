@@ -1,6 +1,6 @@
 {
   "name": "@monkbrowse/extension",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "Monkbrowse Chrome extension — connects one Chrome profile to the MCP server",
   "private": true,
   "type": "module",
